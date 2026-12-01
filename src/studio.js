@@ -74,19 +74,19 @@ function split(sheet,base){let cols=Math.ceil(Math.sqrt(base.r.parts.length)),cw
  let target=surface(base.imgs[i].width,base.imgs[i].height);target.getContext('2d').drawImage(c,l,t,r-l+1,b-t+1,0,0,target.width,target.height);return {...p,image:target.toDataURL()}})}
 let templates=[];
 async function generate(revision){
- if(busy)return;if(!$('key').value.trim()){$('connection').open=true;$('key').focus();msg('Enter your own project key to generate artwork.');return}let kind=tab,d=fields(),actor=cast[selected],target=actor?.asset,oldBg=bg,old=kind==='character'?assets[target]?.r?.brief:bg?.brief;
- if(!d.brief.trim()&&!revision||revision&&!d.feedback.trim()){msg(revision?'Enter revision feedback.':'Describe what to create.');return}
- if(revision&&((kind==='character'&&!actor)||(kind==='background'&&!bg))){msg('Select an existing asset to revise.');return}
+ if(busy)return;const entry=startLog((revision?'Revise ':'Create ')+tab,{request:$('brief').value,feedback:$('feedback').value,style:$('style').value});if(!$('key').value.trim()){$('connection').open=true;$('key').focus();endLog(entry,'Missing API key',true);msg('Enter your own project key to generate artwork.');return}let kind=tab,d=fields(),actor=cast[selected],target=actor?.asset,oldBg=bg,old=kind==='character'?assets[target]?.r?.brief:bg?.brief;
+ if(!d.brief.trim()&&!revision||revision&&!d.feedback.trim()){endLog(entry,'Missing request or feedback',true);msg(revision?'Enter revision feedback.':'Describe what to create.');return}
+ if(revision&&((kind==='character'&&!actor)||(kind==='background'&&!bg))){endLog(entry,'No asset selected',true);msg('Select an existing asset to revise.');return}
  busy=true;$('generate').disabled=$('revise').disabled=true;msg('Creating artwork…');try{
  let base;if(kind==='character')base=revision?assets[target]:d.anatomy.startsWith('Four')?templates[2]:/human|woman|man\b|girl|boy|person|dancer|conductor/i.test(d.brief)?templates[1]:templates[0];
  let art=kind==='character'?atlas(base):revision?oldBg.src:null;
  if(art&&!art.startsWith('data:')){let im=await image(art),c=surface(im.width,im.height);c.getContext('2d').drawImage(im,0,0);art=c.toDataURL()}
  const brief=[revision?old:'',d.brief,revision?d.feedback:''].filter(Boolean).join('. ');
  let res=await fetch(apiBase+'/api/image',{method:'POST',headers:{'Content-Type':'application/json',...($('key').value.trim()?{'X-Studio-Key':$('key').value.trim()}:{})},body:JSON.stringify({kind,brief,style:d.style,guide:art,slots:base?.r.parts.map(p=>p.id),revision})});
- let result=await res.json();if(!res.ok){if(res.status===401){$('connection').open=true;$('key').focus()}throw Error(result.error||'Generation failed')}
- let im=await image(result.image);if(kind==='background'){invalidate();bg={src:result.image,img:im,brief}}else{let r={...base.r,name:(d.brief||old||'Performer').slice(0,56),brief,parts:split(im,base)};let a=await loadRig(r);invalidate();assets.push(a);if(revision&&cast.includes(actor)){actor.asset=assets.length-1;refresh()}else add(assets.length-1)}
- msg(kind==='character'?'Character rigged and selected. Describe its performance in Movement script.':'Backdrop placed on stage.')
- }catch(err){msg(err.message)}finally{busy=false;$('generate').disabled=$('revise').disabled=false}}
+ entry.httpStatus=res.status;let result=await res.json();entry.exchange=result.trace;if(!res.ok){if(res.status===401){$('connection').open=true;$('key').focus()}throw Error(result.error||'Generation failed')}
+ entry.stage=kind==='character'?'Image decoding and rig assembly':'Backdrop decoding';let im=await image(result.image);if(kind==='background'){invalidate();bg={src:result.image,img:im,brief}}else{let r={...base.r,name:(d.brief||old||'Performer').slice(0,56),brief,parts:split(im,base)};let a=await loadRig(r);invalidate();assets.push(a);if(revision&&cast.includes(actor)){actor.asset=assets.length-1;refresh()}else add(assets.length-1)}
+ endLog(entry,'Completed');msg(kind==='character'?'Character rigged and selected. Describe its performance in Movement script.':'Backdrop placed on stage.')
+ }catch(err){endLog(entry,err.message,true);msg(err.message)}finally{busy=false;$('generate').disabled=$('revise').disabled=false}}
 $('generate').onclick=()=>generate(false);$('revise').onclick=()=>generate(true);
 (async()=>{const rigs=await initialRigs();templates=await Promise.all([...rigs,quad()].map(loadRig));assets=templates.slice(0,2);bg={src:forestUrl,img:await image(forestUrl),brief:'Painted alpine forest clearing'};add(0);requestAnimationFrame(tick)})().catch(e=>note(e.message));
 
@@ -110,13 +110,44 @@ $('movement').oninput=()=>{if(cast[selected])cast[selected].direction=$('movemen
 $('scriptReplay').onclick=()=>{const a=cast[selected];if(a?.motion)playScript(a)};
 $('scriptCreate').onclick=async()=>{
  const a=cast[selected],instruction=$('movement').value.trim(),status=$('scriptStatus');
- if(!a||!instruction){status.textContent='Select a performer and describe the movement.';return}
- const key=$('key').value.trim();if(!key){$('connection').open=true;$('key').focus();status.textContent='Enter your project key, then choose Script & play.';return}
+ const entry=startLog('Script movement',{instruction,performer:a?assets[a.asset].r.name:null});
+ if(!a||!instruction){endLog(entry,'Missing performer or direction',true);status.textContent='Select a performer and describe the movement.';return}
+ const key=$('key').value.trim();if(!key){endLog(entry,'Missing API key',true);$('connection').open=true;$('key').focus();status.textContent='Enter your project key, then choose Script & play.';return}
  const original=a.asset,r=assets[original].r;
  $('scriptCreate').disabled=true;status.textContent='Choreographing the performance…';
  try{const res=await fetch(apiBase+'/api/motion',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Key':key},body:JSON.stringify({instruction,joints:r.parts.map(p=>({id:p.id,parent:p.parent,pivot:p.pivot})),width:r.width,height:r.height})});
- const data=await res.json();if(!res.ok)throw Error(data.error||'Movement generation failed.');
+ entry.httpStatus=res.status;const data=await res.json();entry.exchange=data.trace;if(!res.ok)throw Error(data.error||'Movement generation failed.');
  if(!cast.includes(a)||a.asset!==original)throw Error('The performer changed. Run the request again.');
- a.motion=data.keys;a.direction=instruction;playScript(a);syncScript();
- }catch(err){status.textContent=err.message}finally{$('scriptCreate').disabled=false}
+ a.motion=data.keys;a.direction=instruction;playScript(a);syncScript();endLog(entry,'Playing script');
+ }catch(err){endLog(entry,err.message,true);status.textContent=err.message}finally{$('scriptCreate').disabled=false}
 };
+
+const requestHistory=[];
+function safeLog(value){
+ const key=$('key').value.trim();
+ return JSON.parse(JSON.stringify(value,(_,v)=>{
+  if(typeof v!=='string')return v;
+  if(key)v=v.split(key).join('[redacted]');
+  return v.replace(/sk-[a-zA-Z0-9_*-]{4,}/g,'[redacted]').replace(/data:image[/][^;]+;base64,[a-zA-Z0-9+/=]+/gi,'[image omitted]');
+ }))
+}
+function startLog(action,input){
+ const entry={time:new Date().toISOString(),action,input:safeLog(input),status:'Pending'};
+ requestHistory.unshift(entry);if(requestHistory.length>40)requestHistory.pop();
+ renderLog();return entry
+}
+function endLog(entry,status,failed=false){
+ entry.status=failed?'Failed':'Complete';entry.result=safeLog(status);if(entry.exchange)entry.exchange=safeLog(entry.exchange);
+ renderLog();if(failed)$('logPanel').open=true
+}
+function renderLog(){
+ const box=$('logEntries'),open=new Set([...box.querySelectorAll('details[open]')].map(n=>n.dataset.time));box.replaceChildren();$('logCount').textContent='· '+requestHistory.length;
+ for(const entry of requestHistory){
+  const row=document.createElement('details'),title=document.createElement('summary'),body=document.createElement('pre');
+  row.dataset.time=entry.time;row.open=open.has(entry.time)||(entry===requestHistory[0]&&entry.status==='Failed');
+  title.textContent=new Date(entry.time).toLocaleTimeString()+' · '+entry.action+' · '+entry.status;
+  body.textContent=JSON.stringify(entry,null,2);row.append(title,body);box.append(row)
+ }
+}
+$('exportLog').onclick=()=>download(new Blob([JSON.stringify(safeLog(requestHistory),null,2)],{type:'application/json'}),'Cutout-Studio-Log.json');
+$('clearLog').onclick=()=>{requestHistory.length=0;renderLog()};
