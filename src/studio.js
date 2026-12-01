@@ -1,0 +1,111 @@
+'use strict';
+const $=id=>document.getElementById(id), canvas=$('stage'), ctx=canvas.getContext('2d'), note=s=>$('note').textContent=s, msg=s=>$('msg').textContent=s;
+let assets=[],cast=[],bg=null,selected=0,tab='character',playing=true,clock=0,last=0,recording=false,replaying=false,take=[],start=0,replayTime=0,video=null,drag=null,busy=false;
+const drafts={character:{},background:{}};
+async function image(src){const i=new Image();i.src=src;await i.decode();return i}
+async function loadRig(r){
+ if(!r.name||!r.parts?.length||!r.frames?.length||![r.width,r.height,r.fps].every(x=>x>0&&isFinite(x)))throw Error('Invalid rig dimensions or animation.');
+ const map=new Map(r.parts.map(p=>[p.id,p]));if(map.size!==r.parts.length)throw Error('Duplicate joint ID');
+ for(const p of r.parts){let seen=new Set(),q=p;while(q){if(seen.has(q.id)||q.parent&&!map.has(q.parent))throw Error('Invalid rig hierarchy');seen.add(q.id);q=map.get(q.parent)}if(!p.image.startsWith('data:image/'))throw Error('Embed every piece in the rig')}
+ return {r,map,imgs:await Promise.all(r.parts.map(p=>image(p.image)))}
+}
+function refresh(){const s=$('actor');s.replaceChildren();cast.forEach((a,i)=>s.add(new Option(assets[a.asset].r.name+' · '+(i+1),i)));s.value=selected;$('scale').value=cast[selected]?.size||1;$('replay').disabled=!take.length;syncScript()}
+function add(asset){cast.push({asset,x:cast.length?Math.min(800,240+cast.length*160):480,y:505,size:.9,cue:'Dance',since:clock});selected=cast.length-1;refresh()}
+function invalidate(){if(recording||replaying)stopTake();take=[];refresh()}
+function renderActor(a){
+ const {r,map,imgs}=assets[a.asset],t=(clock-a.since)/1000,loop=r.frames[Math.floor(Math.max(t,0)*r.fps)%r.frames.length],script=a.cue==='Script'&&a.motion?sampleMotion(a.motion,t):null,f=script||(a.cue==='Dance'?loop:{}),poses=new Map(),wave=Math.sin(t*5);
+ const factor=a.size*400/r.height;
+ ctx.save();ctx.translate(a.x+(script?.x||0)*factor*r.height,a.y+(script?.y||0)*factor*r.height);ctx.scale(factor,factor);ctx.translate(-r.width/2,-r.height);
+ function pose(p){if(poses.has(p.id))return poses.get(p.id);let [x,y]=p.pivot,[dx,dy]=f.offsets?.[p.id]||[0,0];x+=dx;y+=dy;let angle=f.angles?.[p.id]||0;
+ if(a.cue==='Wave'&&/LArm|left_upper_forelimb/i.test(p.id))angle=-85;
+ if(a.cue==='Wave'&&/LForearm|left_forearm/i.test(p.id))angle=-40+wave*26;
+ if(a.cue==='Bow'&&/torso|head/i.test(p.id))angle=(1-Math.cos(t*3))*9;
+ if(a.cue==='Bounce'&&!p.parent)y-=Math.abs(wave)*r.height*.09;
+ let rot=angle*Math.PI/180;if(p.parent){let parent=map.get(p.parent),k=pose(parent),u=x-parent.pivot[0],v=y-parent.pivot[1];x=k.x+u*Math.cos(k.rot)-v*Math.sin(k.rot);y=k.y+u*Math.sin(k.rot)+v*Math.cos(k.rot);rot+=k.rot}
+ let k={x,y,rot};poses.set(p.id,k);return k}
+ r.parts.forEach((p,i)=>{let k=pose(p);ctx.save();ctx.translate(k.x,k.y);ctx.rotate(k.rot);ctx.drawImage(imgs[i],p.origin[0]-p.pivot[0],p.origin[1]-p.pivot[1]);ctx.restore()});ctx.restore()
+}
+function paint(){ctx.fillStyle='#29382e';ctx.fillRect(0,0,960,576);if(bg){let s=Math.max(960/bg.img.width,576/bg.img.height);ctx.drawImage(bg.img,(960-bg.img.width*s)/2,(576-bg.img.height*s)/2,bg.img.width*s,bg.img.height*s)}cast.forEach(renderActor)}
+function tick(now){let dt=last?Math.min(100,now-last):0;last=now;if(playing)clock+=dt;
+ if(recording&&(!take.length||now-start-take.at(-1).t>=50))take.push({t:now-start,clock,cast:structuredClone(cast)});
+ if(replaying){replayTime+=dt;let i=take.findLastIndex(k=>k.t<=replayTime);if(i>=0){clock=take[i].clock;cast=structuredClone(take[i].cast)}if(replayTime>=take.at(-1).t){stopTake();if(video?.state==='recording')video.stop()}}
+ paint();requestAnimationFrame(tick)}
+function stopTake(){recording=false;replaying=false;$('record').textContent='Record take';$('mode').textContent='Rehearsal';refresh()}
+function replay(){if(!take.length)return;replaying=true;playing=false;replayTime=0;$('mode').textContent='Playing take';$('play').textContent='Play'}
+$('record').onclick=()=>{if(recording){stopTake();note('Take ready for replay.');return}take=[];recording=true;replaying=false;playing=true;start=performance.now();$('play').textContent='Pause';$('record').textContent='Finish take';$('mode').textContent='Recording'};
+$('replay').onclick=replay;$('play').onclick=()=>{if(replaying)stopTake();playing=!playing;$('play').textContent=playing?'Pause':'Play'};
+for(const cue of ['Dance','Wave','Bow','Bounce','Still']){let b=document.createElement('button');b.className='cue';b.textContent=cue;b.onclick=()=>{if(!cast[selected]||replaying)return;Object.assign(cast[selected],{cue,since:clock});note(cue+' cued')};$('cues').append(b)}
+$('actor').onchange=()=>{selected=+$('actor').value;refresh()};$('add').onclick=()=>{invalidate();add(assets.length>1?(cast[selected]?.asset===0?1:0):0)};$('remove').onclick=()=>{invalidate();cast.splice(selected,1);selected=Math.max(0,cast.length-1);refresh()};$('scale').oninput=()=>{if(cast[selected])cast[selected].size=+$('scale').value};
+function point(e){let b=canvas.getBoundingClientRect();return [(e.clientX-b.left)*960/b.width,(e.clientY-b.top)*576/b.height]}
+canvas.onpointerdown=e=>{if(replaying)return;let [x,y]=point(e);let idx=cast.findLastIndex(a=>Math.abs(x-a.x)<a.size*140&&y>=a.y-400*a.size&&y<=a.y+6);if(idx<0)return;selected=idx;refresh();drag=[cast[idx].x-x,cast[idx].y-y];canvas.setPointerCapture(e.pointerId)};
+canvas.onpointermove=e=>{if(!drag)return;let [x,y]=point(e);cast[selected].x=x+drag[0];cast[selected].y=y+drag[1]};canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
+function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),20000)}
+$('film').onclick=()=>{if(!window.MediaRecorder||!canvas.captureStream){note('Video export is unavailable in this browser. Save scene to keep your take.');return}if(video?.state==='recording'){video.stop();return}let stream=canvas.captureStream(30),chunks=[];video=new MediaRecorder(stream);video.ondataavailable=e=>chunks.push(e.data);video.onstop=()=>{download(new Blob(chunks,{type:video.mimeType}),video.mimeType.includes('mp4')?'Performance.mp4':'Performance.webm');stream.getTracks().forEach(t=>t.stop());$('film').textContent='Export video'};video.start();$('film').textContent='Finish video';if(take.length)replay();else {playing=true;note('Recording the live stage. Choose Finish video to download.')}};
+function fields(){return {brief:$('brief').value,feedback:$('feedback').value,style:$('style').value,anatomy:$('anatomy').value}}
+function switchTab(v){drafts[tab]=fields();tab=v;let c=v==='character',d=drafts[v];$('cast').hidden=!c;$('sets').hidden=c;$('bodyType').hidden=!c;$('charTab').classList.toggle('active',c);$('bgTab').classList.toggle('active',!c);$('brief').value=d.brief||'';$('feedback').value=d.feedback||'';$('style').value=d.style||'Storybook gouache';$('anatomy').value=d.anatomy||'Upright human or animal';$('brief').placeholder=c?'A cinnamon bear in a velvet waistcoat':'A moonlit ballroom with a clear dance floor';$('designTitle').textContent=c?'Character workshop':'Background workshop';$('generate').textContent=c?'Create & rig character':'Create background';msg('')}
+$('charTab').onclick=()=>switchTab('character');$('bgTab').onclick=()=>switchTab('background');
+function readFile(f){return new Promise((resolve,reject)=>{const r=new FileReader;r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)})}
+$('bgFile').onchange=async e=>{try{let src=await readFile(e.target.files[0]),img=await image(src);invalidate();bg={src,img,brief:'Imported backdrop'};msg('Backdrop placed.')}catch{msg('Could not read this image.')}};
+$('rigFile').onchange=async e=>{try{let loaded=await loadRig(JSON.parse(await e.target.files[0].text()));invalidate();assets.push(loaded);add(assets.length-1)}catch(err){msg(err.message)}};
+$('save').onclick=()=>{drafts[tab]=fields();download(new Blob([JSON.stringify({version:1,assets:assets.map(k=>k.r),cast,background:bg?.src,bgBrief:bg?.brief,take,clock,drafts})],{type:'application/json'}),'Cutout-Scene.json')};
+$('open').onchange=async e=>{try{let s=JSON.parse(await e.target.files[0].text());if(s.version!==1||!s.cast.every(a=>s.assets[a.asset]))throw Error('Invalid scene');let loaded=await Promise.all(s.assets.map(loadRig)),back=s.background?{src:s.background,img:await image(s.background),brief:s.bgBrief}:null;stopTake();assets=loaded;bg=back;cast=s.cast;take=s.take||[];clock=s.clock||0;selected=0;refresh();if(s.drafts){switchTab(tab);Object.assign(drafts,s.drafts);const d=drafts[tab];$('brief').value=d.brief||'';$('feedback').value=d.feedback||'';$('style').value=d.style||'Storybook gouache';$('anatomy').value=d.anatomy||'Upright human or animal'}note('Scene opened.')}catch(err){note(err.message)}};
+function surface(w,h){let c=document.createElement('canvas');c.width=w;c.height=h;return c}
+function quad(){
+ const parts=[];function segment(id,parent,x,y,X,Y,r){let dx=X-x,dy=Y-y,minX=Math.floor(Math.min(x,X)-r),minY=Math.floor(Math.min(y,Y)-r),c=surface(Math.ceil(Math.abs(dx)+2*r+1),Math.ceil(Math.abs(dy)+2*r+1)),g=c.getContext('2d');g.lineWidth=r*2;g.lineCap='round';g.strokeStyle='#af9473';g.beginPath();g.moveTo(x-minX,y-minY);g.lineTo(X-minX,Y-minY);g.stroke();parts.push({id,parent,pivot:[x,y],origin:[minX,minY],image:c.toDataURL()})}
+ for(const [name,x,offset] of [['farHind',128,-15],['farFront',270,-18],['nearHind',140,12],['nearFront',283,10]]){segment(name+'Upper','torso',x,190,x+offset,248,19);segment(name+'Lower',name+'Upper',x+offset,248,x+offset+4,310,11);segment(name+'Paw',name+'Lower',x+offset+4,310,x+offset+18,313,9)}
+ segment('tail','torso',109,179,62,149,12);segment('torso',null,124,179,269,179,48);segment('head','torso',283,159,325,126,34);
+ return {name:'Four-legged performer',width:410,height:348,fps:16,parts,frames:Array.from({length:40},(_,i)=>({angles:Object.fromEntries(parts.map(p=>[p.id,(p.id.includes('Upper')?15:p.id.includes('Lower')?-12:p.id==='tail'?16:0)*Math.sin(i*Math.PI/20+(/farFront|nearHind/.test(p.id)?Math.PI:0))]))}))}
+}
+function atlas(asset){let c=surface(1024,1024),g=c.getContext('2d'),cols=Math.ceil(Math.sqrt(asset.r.parts.length)),side=1024/cols;asset.imgs.forEach((im,i)=>{let s=(side-28)/Math.max(im.width,im.height);g.drawImage(im,(i%cols+.5)*side-im.width*s/2,(Math.floor(i/cols)+.5)*side-im.height*s/2,im.width*s,im.height*s)});return c.toDataURL()}
+function split(sheet,base){let cols=Math.ceil(Math.sqrt(base.r.parts.length)),cw=sheet.width/cols,ch=sheet.height/cols;return base.r.parts.map((p,i)=>{let c=surface(Math.floor(cw),Math.floor(ch)),g=c.getContext('2d');g.drawImage(sheet,i%cols*cw,Math.floor(i/cols)*ch,cw,ch,0,0,c.width,c.height);let d=g.getImageData(0,0,c.width,c.height).data,l=c.width,r=-1,t=c.height,b=-1,n=0;
+ for(let y=0;y<c.height;y++)for(let x=0;x<c.width;x++)if(d[(y*c.width+x)*4+3]>40){l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);n++}
+ if(n<25||n>c.width*c.height*.97)throw Error('The sheet needs clearer separation at '+p.id+'. Try generating again.');
+ let target=surface(base.imgs[i].width,base.imgs[i].height);target.getContext('2d').drawImage(c,l,t,r-l+1,b-t+1,0,0,target.width,target.height);return {...p,image:target.toDataURL()}})}
+let templates=[];
+async function generate(revision){
+ if(busy)return;if(!$('key').value.trim()){$('connection').open=true;$('key').focus();msg('Enter your own project key to generate artwork.');return}let kind=tab,d=fields(),actor=cast[selected],target=actor?.asset,oldBg=bg,old=kind==='character'?assets[target]?.r?.brief:bg?.brief;
+ if(!d.brief.trim()&&!revision||revision&&!d.feedback.trim()){msg(revision?'Enter revision feedback.':'Describe what to create.');return}
+ if(revision&&((kind==='character'&&!actor)||(kind==='background'&&!bg))){msg('Select an existing asset to revise.');return}
+ busy=true;$('generate').disabled=$('revise').disabled=true;msg('Creating artwork…');try{
+ let base;if(kind==='character')base=revision?assets[target]:d.anatomy.startsWith('Four')?templates[2]:/human|woman|man\b|girl|boy|person|dancer|conductor/i.test(d.brief)?templates[1]:templates[0];
+ let art=kind==='character'?atlas(base):revision?oldBg.src:null;
+ if(art&&!art.startsWith('data:')){let im=await image(art),c=surface(im.width,im.height);c.getContext('2d').drawImage(im,0,0);art=c.toDataURL()}
+ const brief=[revision?old:'',d.brief,revision?d.feedback:''].filter(Boolean).join('. ');
+ let res=await fetch('/api/image',{method:'POST',headers:{'Content-Type':'application/json',...($('key').value.trim()?{'X-Studio-Key':$('key').value.trim()}:{})},body:JSON.stringify({kind,brief,style:d.style,guide:art,slots:base?.r.parts.map(p=>p.id),revision})});
+ let result=await res.json();if(!res.ok){if(res.status===401){$('connection').open=true;$('key').focus()}throw Error(result.error||'Generation failed')}
+ let im=await image(result.image);if(kind==='background'){invalidate();bg={src:result.image,img:im,brief}}else{let r={...base.r,name:(d.brief||old||'Performer').slice(0,56),brief,parts:split(im,base)};let a=await loadRig(r);invalidate();assets.push(a);if(revision&&cast.includes(actor)){actor.asset=assets.length-1;refresh()}else add(assets.length-1)}
+ msg(kind==='character'?'Character rigged and selected. Describe its performance in Movement script.':'Backdrop placed on stage.')
+ }catch(err){msg(err.message)}finally{busy=false;$('generate').disabled=$('revise').disabled=false}}
+$('generate').onclick=()=>generate(false);$('revise').onclick=()=>generate(true);
+(async()=>{const rigs=await (await fetch('/rigs.json')).json();templates=await Promise.all([...rigs,quad()].map(loadRig));assets=templates.slice(0,2);bg={src:'/forest.jpg',img:await image('/forest.jpg'),brief:'Painted alpine forest clearing'};add(0);requestAnimationFrame(tick)})().catch(e=>note(e.message));
+
+$('clearKey').onclick=()=>{$('key').value='';msg('Key cleared from this tab.')};
+
+function sampleMotion(keys,time){
+ const index=keys.findIndex(k=>k.t>=time);
+ if(index<0)return keys.at(-1);
+ if(index===0)return keys[0];
+ const a=keys[index-1],b=keys[index],ratio=(time-a.t)/(b.t-a.t);
+ const mix=(x,y)=>x+(y-x)*ratio,angles={};
+ for(const id of new Set([...Object.keys(a.angles),...Object.keys(b.angles)]))angles[id]=mix(a.angles[id]||0,b.angles[id]||0);
+ return {x:mix(a.x,b.x),y:mix(a.y,b.y),angles}
+}
+function syncScript(){
+ const a=cast[selected];$('scriptLabel').textContent=a?'Direct '+assets[a.asset].r.name:'Add a performer to script its movements';
+ $('movement').value=a?.direction||'';$('scriptReplay').disabled=!a?.motion;$('scriptStatus').textContent=a?.motion?a.motion.length+' poses · '+a.motion.at(-1).t+' seconds':'';
+}
+function playScript(a){if(replaying)stopTake();a.cue='Script';a.since=clock;playing=true;$('play').textContent='Pause'}
+$('movement').oninput=()=>{if(cast[selected])cast[selected].direction=$('movement').value};
+$('scriptReplay').onclick=()=>{const a=cast[selected];if(a?.motion)playScript(a)};
+$('scriptCreate').onclick=async()=>{
+ const a=cast[selected],instruction=$('movement').value.trim(),status=$('scriptStatus');
+ if(!a||!instruction){status.textContent='Select a performer and describe the movement.';return}
+ const key=$('key').value.trim();if(!key){$('connection').open=true;$('key').focus();status.textContent='Enter your project key, then choose Script & play.';return}
+ const original=a.asset,r=assets[original].r;
+ $('scriptCreate').disabled=true;status.textContent='Choreographing the performance…';
+ try{const res=await fetch('/api/motion',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Key':key},body:JSON.stringify({instruction,joints:r.parts.map(p=>({id:p.id,parent:p.parent,pivot:p.pivot})),width:r.width,height:r.height})});
+ const data=await res.json();if(!res.ok)throw Error(data.error||'Movement generation failed.');
+ if(!cast.includes(a)||a.asset!==original)throw Error('The performer changed. Run the request again.');
+ a.motion=data.keys;a.direction=instruction;playScript(a);syncScript();
+ }catch(err){status.textContent=err.message}finally{$('scriptCreate').disabled=false}
+};
