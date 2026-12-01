@@ -45,7 +45,7 @@ function stopTake(){recording=false;replaying=false;$('record').textContent='Rec
 function replay(){if(!take.length)return;replaying=true;playing=false;replayTime=0;$('mode').textContent='Playing take';$('play').textContent='Play'}
 $('record').onclick=()=>{if(recording){stopTake();note('Take ready for replay.');return}take=[];recording=true;replaying=false;playing=true;start=performance.now();$('play').textContent='Pause';$('record').textContent='Finish take';$('mode').textContent='Recording'};
 $('replay').onclick=replay;$('play').onclick=()=>{if(replaying)stopTake();playing=!playing;$('play').textContent=playing?'Pause':'Play'};
-for(const cue of ['Dance','Wave','Bow','Bounce','Still']){let b=document.createElement('button');b.className='cue';b.textContent=cue;b.onclick=()=>{if(!cast[selected]||replaying)return;Object.assign(cast[selected],{cue,since:clock});note(cue+' cued')};$('cues').append(b)}
+for(const cue of ['Dance','Wave','Bow','Bounce','Still']){let b=document.createElement('button');b.className='cue';b.textContent=cue;b.onclick=()=>{if(!cast[selected]||replaying)return;Object.assign(cast[selected],{cue,since:clock});note(cue+' cued');logLocal(cue)};$('cues').append(b)}
 $('actor').onchange=()=>{selected=+$('actor').value;refresh()};$('add').onclick=()=>{invalidate();add(assets.length>1?(cast[selected]?.asset===0?1:0):0)};$('remove').onclick=()=>{invalidate();cast.splice(selected,1);selected=Math.max(0,cast.length-1);refresh()};$('scale').oninput=()=>{if(cast[selected])cast[selected].size=+$('scale').value};
 function point(e){let b=canvas.getBoundingClientRect();return [(e.clientX-b.left)*960/b.width,(e.clientY-b.top)*576/b.height]}
 canvas.onpointerdown=e=>{if(replaying)return;let [x,y]=point(e);let idx=cast.findLastIndex(a=>Math.abs(x-a.x)<a.size*140&&y>=a.y-400*a.size&&y<=a.y+6);if(idx<0)return;selected=idx;refresh();drag=[cast[idx].x-x,cast[idx].y-y];canvas.setPointerCapture(e.pointerId)};
@@ -107,7 +107,7 @@ function syncScript(){
 }
 function playScript(a){if(replaying)stopTake();a.cue='Script';a.since=clock;playing=true;$('play').textContent='Pause'}
 $('movement').oninput=()=>{if(cast[selected])cast[selected].direction=$('movement').value};
-$('scriptReplay').onclick=()=>{const a=cast[selected];if(a?.motion)playScript(a)};
+$('scriptReplay').onclick=()=>{const a=cast[selected];if(a?.motion){playScript(a);logLocal('Replay movement script')}};
 $('scriptCreate').onclick=async()=>{
  const a=cast[selected],instruction=$('movement').value.trim(),status=$('scriptStatus');
  const entry=startLog('Script movement',{instruction,performer:a?assets[a.asset].r.name:null});
@@ -122,7 +122,25 @@ $('scriptCreate').onclick=async()=>{
  }catch(err){endLog(entry,err.message,true);status.textContent=err.message}finally{$('scriptCreate').disabled=false}
 };
 
-const requestHistory=[];
+const logStorageKey='cutout-studio-activity-v2';
+function restoreLog(){
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(logStorageKey)||'[]');
+  return Array.isArray(saved)?saved.slice(0,40).map(entry=>entry.status==='Pending'
+   ? {...entry,status:'Interrupted',result:'The studio reloaded before this request finished.'}
+   : entry):[];
+ }catch{return []}
+}
+const requestHistory=restoreLog();
+function saveLog(){
+ try{sessionStorage.setItem(logStorageKey,JSON.stringify(requestHistory))}
+ catch{/* The live log remains available when tab storage is disabled or full. */}
+}
+function logLocal(action){
+ const performer=cast[selected];
+ const entry=startLog(action,{performer:assets[performer.asset].r.name});
+ endLog(entry,'Played locally · no model request');
+}
 function safeLog(value){
  const key=$('key').value.trim();
  return JSON.parse(JSON.stringify(value,(_,v)=>{
@@ -134,20 +152,22 @@ function safeLog(value){
 function startLog(action,input){
  const entry={time:new Date().toISOString(),action,input:safeLog(input),status:'Pending'};
  requestHistory.unshift(entry);if(requestHistory.length>40)requestHistory.pop();
- renderLog();return entry
+ $('logPanel').open=true;saveLog();renderLog();return entry
 }
 function endLog(entry,status,failed=false){
  entry.status=failed?'Failed':'Complete';entry.result=safeLog(status);if(entry.exchange)entry.exchange=safeLog(entry.exchange);
- renderLog();if(failed)$('logPanel').open=true
+ saveLog();renderLog();if(failed)$('logPanel').open=true
 }
 function renderLog(){
- const box=$('logEntries'),open=new Set([...box.querySelectorAll('details[open]')].map(n=>n.dataset.time));box.replaceChildren();$('logCount').textContent='· '+requestHistory.length;
+ const box=$('logEntries'),open=new Set([...box.querySelectorAll('details[open]')].map(n=>n.dataset.time));box.replaceChildren();$('logEmpty').hidden=!!requestHistory.length;$('logCount').textContent='· '+requestHistory.length;
  for(const entry of requestHistory){
   const row=document.createElement('details'),title=document.createElement('summary'),body=document.createElement('pre');
-  row.dataset.time=entry.time;row.open=open.has(entry.time)||(entry===requestHistory[0]&&entry.status==='Failed');
+  row.dataset.time=entry.time;row.open=open.has(entry.time)||(entry===requestHistory[0]);
   title.textContent=new Date(entry.time).toLocaleTimeString()+' · '+entry.action+' · '+entry.status;
   body.textContent=JSON.stringify(entry,null,2);row.append(title,body);box.append(row)
  }
 }
 $('exportLog').onclick=()=>download(new Blob([JSON.stringify(safeLog(requestHistory),null,2)],{type:'application/json'}),'Cutout-Studio-Log.json');
-$('clearLog').onclick=()=>{requestHistory.length=0;renderLog()};
+$('clearLog').onclick=()=>{requestHistory.length=0;saveLog();renderLog()};
+
+renderLog();
