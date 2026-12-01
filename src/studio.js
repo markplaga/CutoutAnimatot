@@ -1,4 +1,15 @@
 'use strict';
+const settings=document.currentScript.dataset;
+const pageAssets=settings.assets?new URL(settings.assets,document.baseURI):null;
+const apiBase=settings.api||'';
+const forestUrl=pageAssets?new URL('forest.jpg',pageAssets).href:'/forest.jpg';
+async function initialRigs(){
+ if(!pageAssets)return (await fetch('/rigs.json')).json();
+ const response=await fetch(new URL('editor.html',pageAssets));
+ if(!response.ok)throw Error('Could not load the demo performers.');
+ const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+ return JSON.parse(doc.getElementById('rigs').textContent);
+}
 const $=id=>document.getElementById(id), canvas=$('stage'), ctx=canvas.getContext('2d'), note=s=>$('note').textContent=s, msg=s=>$('msg').textContent=s;
 let assets=[],cast=[],bg=null,selected=0,tab='character',playing=true,clock=0,last=0,recording=false,replaying=false,take=[],start=0,replayTime=0,video=null,drag=null,busy=false;
 const drafts={character:{},background:{}};
@@ -48,7 +59,7 @@ function readFile(f){return new Promise((resolve,reject)=>{const r=new FileReade
 $('bgFile').onchange=async e=>{try{let src=await readFile(e.target.files[0]),img=await image(src);invalidate();bg={src,img,brief:'Imported backdrop'};msg('Backdrop placed.')}catch{msg('Could not read this image.')}};
 $('rigFile').onchange=async e=>{try{let loaded=await loadRig(JSON.parse(await e.target.files[0].text()));invalidate();assets.push(loaded);add(assets.length-1)}catch(err){msg(err.message)}};
 $('save').onclick=()=>{drafts[tab]=fields();download(new Blob([JSON.stringify({version:1,assets:assets.map(k=>k.r),cast,background:bg?.src,bgBrief:bg?.brief,take,clock,drafts})],{type:'application/json'}),'Cutout-Scene.json')};
-$('open').onchange=async e=>{try{let s=JSON.parse(await e.target.files[0].text());if(s.version!==1||!s.cast.every(a=>s.assets[a.asset]))throw Error('Invalid scene');let loaded=await Promise.all(s.assets.map(loadRig)),back=s.background?{src:s.background,img:await image(s.background),brief:s.bgBrief}:null;stopTake();assets=loaded;bg=back;cast=s.cast;take=s.take||[];clock=s.clock||0;selected=0;refresh();if(s.drafts){switchTab(tab);Object.assign(drafts,s.drafts);const d=drafts[tab];$('brief').value=d.brief||'';$('feedback').value=d.feedback||'';$('style').value=d.style||'Storybook gouache';$('anatomy').value=d.anatomy||'Upright human or animal'}note('Scene opened.')}catch(err){note(err.message)}};
+$('open').onchange=async e=>{try{let s=JSON.parse(await e.target.files[0].text());if(s.version!==1||!s.cast.every(a=>s.assets[a.asset]))throw Error('Invalid scene');let loaded=await Promise.all(s.assets.map(loadRig)),back=s.background?{src:s.background==='/forest.jpg'?forestUrl:s.background,img:await image(s.background==='/forest.jpg'?forestUrl:s.background),brief:s.bgBrief}:null;stopTake();assets=loaded;bg=back;cast=s.cast;take=s.take||[];clock=s.clock||0;selected=0;refresh();if(s.drafts){switchTab(tab);Object.assign(drafts,s.drafts);const d=drafts[tab];$('brief').value=d.brief||'';$('feedback').value=d.feedback||'';$('style').value=d.style||'Storybook gouache';$('anatomy').value=d.anatomy||'Upright human or animal'}note('Scene opened.')}catch(err){note(err.message)}};
 function surface(w,h){let c=document.createElement('canvas');c.width=w;c.height=h;return c}
 function quad(){
  const parts=[];function segment(id,parent,x,y,X,Y,r){let dx=X-x,dy=Y-y,minX=Math.floor(Math.min(x,X)-r),minY=Math.floor(Math.min(y,Y)-r),c=surface(Math.ceil(Math.abs(dx)+2*r+1),Math.ceil(Math.abs(dy)+2*r+1)),g=c.getContext('2d');g.lineWidth=r*2;g.lineCap='round';g.strokeStyle='#af9473';g.beginPath();g.moveTo(x-minX,y-minY);g.lineTo(X-minX,Y-minY);g.stroke();parts.push({id,parent,pivot:[x,y],origin:[minX,minY],image:c.toDataURL()})}
@@ -71,13 +82,13 @@ async function generate(revision){
  let art=kind==='character'?atlas(base):revision?oldBg.src:null;
  if(art&&!art.startsWith('data:')){let im=await image(art),c=surface(im.width,im.height);c.getContext('2d').drawImage(im,0,0);art=c.toDataURL()}
  const brief=[revision?old:'',d.brief,revision?d.feedback:''].filter(Boolean).join('. ');
- let res=await fetch('/api/image',{method:'POST',headers:{'Content-Type':'application/json',...($('key').value.trim()?{'X-Studio-Key':$('key').value.trim()}:{})},body:JSON.stringify({kind,brief,style:d.style,guide:art,slots:base?.r.parts.map(p=>p.id),revision})});
+ let res=await fetch(apiBase+'/api/image',{method:'POST',headers:{'Content-Type':'application/json',...($('key').value.trim()?{'X-Studio-Key':$('key').value.trim()}:{})},body:JSON.stringify({kind,brief,style:d.style,guide:art,slots:base?.r.parts.map(p=>p.id),revision})});
  let result=await res.json();if(!res.ok){if(res.status===401){$('connection').open=true;$('key').focus()}throw Error(result.error||'Generation failed')}
  let im=await image(result.image);if(kind==='background'){invalidate();bg={src:result.image,img:im,brief}}else{let r={...base.r,name:(d.brief||old||'Performer').slice(0,56),brief,parts:split(im,base)};let a=await loadRig(r);invalidate();assets.push(a);if(revision&&cast.includes(actor)){actor.asset=assets.length-1;refresh()}else add(assets.length-1)}
  msg(kind==='character'?'Character rigged and selected. Describe its performance in Movement script.':'Backdrop placed on stage.')
  }catch(err){msg(err.message)}finally{busy=false;$('generate').disabled=$('revise').disabled=false}}
 $('generate').onclick=()=>generate(false);$('revise').onclick=()=>generate(true);
-(async()=>{const rigs=await (await fetch('/rigs.json')).json();templates=await Promise.all([...rigs,quad()].map(loadRig));assets=templates.slice(0,2);bg={src:'/forest.jpg',img:await image('/forest.jpg'),brief:'Painted alpine forest clearing'};add(0);requestAnimationFrame(tick)})().catch(e=>note(e.message));
+(async()=>{const rigs=await initialRigs();templates=await Promise.all([...rigs,quad()].map(loadRig));assets=templates.slice(0,2);bg={src:forestUrl,img:await image(forestUrl),brief:'Painted alpine forest clearing'};add(0);requestAnimationFrame(tick)})().catch(e=>note(e.message));
 
 $('clearKey').onclick=()=>{$('key').value='';msg('Key cleared from this tab.')};
 
@@ -103,7 +114,7 @@ $('scriptCreate').onclick=async()=>{
  const key=$('key').value.trim();if(!key){$('connection').open=true;$('key').focus();status.textContent='Enter your project key, then choose Script & play.';return}
  const original=a.asset,r=assets[original].r;
  $('scriptCreate').disabled=true;status.textContent='Choreographing the performance…';
- try{const res=await fetch('/api/motion',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Key':key},body:JSON.stringify({instruction,joints:r.parts.map(p=>({id:p.id,parent:p.parent,pivot:p.pivot})),width:r.width,height:r.height})});
+ try{const res=await fetch(apiBase+'/api/motion',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Key':key},body:JSON.stringify({instruction,joints:r.parts.map(p=>({id:p.id,parent:p.parent,pivot:p.pivot})),width:r.width,height:r.height})});
  const data=await res.json();if(!res.ok)throw Error(data.error||'Movement generation failed.');
  if(!cast.includes(a)||a.asset!==original)throw Error('The performer changed. Run the request again.');
  a.motion=data.keys;a.direction=instruction;playScript(a);syncScript();
