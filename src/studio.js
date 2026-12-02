@@ -23,10 +23,24 @@ async function loadRig(r){
 function refresh(){const s=$('actor');s.replaceChildren();cast.forEach((a,i)=>s.add(new Option(assets[a.asset].r.name+' · '+(i+1),i)));s.value=selected;$('scale').value=cast[selected]?.size||1;$('replay').disabled=!take.length;syncScript()}
 function add(asset){cast.push({asset,x:cast.length?Math.min(800,240+cast.length*160):480,y:505,size:.9,cue:'Dance',since:clock});selected=cast.length-1;refresh()}
 function invalidate(){if(recording||replaying)stopTake();take=[];refresh()}
+const actorFrames=new WeakMap();
+const frameInset=8;
+
+function fitActorToStage(bounds,x,y,scale){
+ const stageWidth=canvas.width-frameInset*2,stageHeight=canvas.height-frameInset*2;
+ const fittedScale=Math.min(scale,stageWidth/(bounds.right-bounds.left),stageHeight/(bounds.bottom-bounds.top));
+ const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
+ return {
+  x:clamp(x,frameInset-bounds.left*fittedScale,canvas.width-frameInset-bounds.right*fittedScale),
+  y:clamp(y,frameInset-bounds.top*fittedScale,canvas.height-frameInset-bounds.bottom*fittedScale),
+  scale:fittedScale
+ };
+}
+
 function renderActor(a){
  const {r,map,imgs}=assets[a.asset],t=(clock-a.since)/1000,loop=r.frames[Math.floor(Math.max(t,0)*r.fps)%r.frames.length],script=a.cue==='Script'&&a.motion?sampleMotion(a.motion,t):null,f=script||(a.cue==='Dance'?loop:{}),poses=new Map(),wave=Math.sin(t*5);
  const factor=a.size*400/r.height;
- ctx.save();ctx.translate(a.x+(script?.x||0)*factor*r.height,a.y+(script?.y||0)*factor*r.height);ctx.scale(factor,factor);ctx.translate(-r.width/2,-r.height);
+ const travelX=(script?.x||0)*factor*r.height,travelY=(script?.y||0)*factor*r.height;
  function pose(p){if(poses.has(p.id))return poses.get(p.id);let [x,y]=p.pivot,[dx,dy]=f.offsets?.[p.id]||[0,0];x+=dx;y+=dy;let angle=f.angles?.[p.id]||0;
  if(a.cue==='Wave'&&/LArm|left_upper_forelimb/i.test(p.id))angle=-85;
  if(a.cue==='Wave'&&/LForearm|left_forearm/i.test(p.id))angle=-40+wave*26;
@@ -34,7 +48,41 @@ function renderActor(a){
  if(a.cue==='Bounce'&&!p.parent)y-=Math.abs(wave)*r.height*.09;
  let rot=angle*Math.PI/180;if(p.parent){let parent=map.get(p.parent),k=pose(parent),u=x-parent.pivot[0],v=y-parent.pivot[1];x=k.x+u*Math.cos(k.rot)-v*Math.sin(k.rot);y=k.y+u*Math.sin(k.rot)+v*Math.cos(k.rot);rot+=k.rot}
  let k={x,y,rot};poses.set(p.id,k);return k}
- r.parts.forEach((p,i)=>{let k=pose(p);ctx.save();ctx.translate(k.x,k.y);ctx.rotate(k.rot);ctx.drawImage(imgs[i],p.origin[0]-p.pivot[0],p.origin[1]-p.pivot[1]);ctx.restore()});ctx.restore()
+ // Bound every rotated sprite in the current pose, including limbs beyond the rest silhouette.
+ const bounds={left:Infinity,top:Infinity,right:-Infinity,bottom:-Infinity};
+ const pieces=r.parts.map((part,index)=>{
+  const joint=pose(part),sprite=imgs[index];
+  const x=joint.x-r.width/2,y=joint.y-r.height;
+  const offsetX=part.origin[0]-part.pivot[0],offsetY=part.origin[1]-part.pivot[1];
+  const halfWidth=sprite.width/2,halfHeight=sprite.height/2;
+  const cos=Math.cos(joint.rot),sin=Math.sin(joint.rot);
+  const centerX=x+(offsetX+halfWidth)*cos-(offsetY+halfHeight)*sin;
+  const centerY=y+(offsetX+halfWidth)*sin+(offsetY+halfHeight)*cos;
+  const extentX=Math.abs(cos)*halfWidth+Math.abs(sin)*halfHeight;
+  const extentY=Math.abs(sin)*halfWidth+Math.abs(cos)*halfHeight;
+  bounds.left=Math.min(bounds.left,centerX-extentX);
+  bounds.right=Math.max(bounds.right,centerX+extentX);
+  bounds.top=Math.min(bounds.top,centerY-extentY);
+  bounds.bottom=Math.max(bounds.bottom,centerY+extentY);
+  return {x,y,rotation:joint.rot,sprite,offsetX,offsetY};
+ });
+ const fit=fitActorToStage(bounds,a.x+travelX,a.y+travelY,factor);
+ actorFrames.set(a,{
+  x:fit.x-travelX,y:fit.y-travelY,
+  left:fit.x+bounds.left*fit.scale,right:fit.x+bounds.right*fit.scale,
+  top:fit.y+bounds.top*fit.scale,bottom:fit.y+bounds.bottom*fit.scale
+ });
+ ctx.save();
+ ctx.translate(fit.x,fit.y);
+ ctx.scale(fit.scale,fit.scale);
+ for(const piece of pieces){
+  ctx.save();
+  ctx.translate(piece.x,piece.y);
+  ctx.rotate(piece.rotation);
+  ctx.drawImage(piece.sprite,piece.offsetX,piece.offsetY);
+  ctx.restore();
+ }
+ ctx.restore();
 }
 function paint(){ctx.fillStyle='#29382e';ctx.fillRect(0,0,960,576);if(bg){let s=Math.max(960/bg.img.width,576/bg.img.height);ctx.drawImage(bg.img,(960-bg.img.width*s)/2,(576-bg.img.height*s)/2,bg.img.width*s,bg.img.height*s)}cast.forEach(renderActor)}
 function tick(now){let dt=last?Math.min(100,now-last):0;last=now;if(playing)clock+=dt;
@@ -47,9 +95,31 @@ $('record').onclick=()=>{if(recording){stopTake();note('Take ready for replay.')
 $('replay').onclick=replay;$('play').onclick=()=>{if(replaying)stopTake();playing=!playing;$('play').textContent=playing?'Pause':'Play'};
 for(const cue of ['Dance','Wave','Bow','Bounce','Still']){let b=document.createElement('button');b.className='cue';b.textContent=cue;b.onclick=()=>{if(!cast[selected]||replaying)return;Object.assign(cast[selected],{cue,since:clock});note(cue+' cued');logLocal(cue)};$('cues').append(b)}
 $('actor').onchange=()=>{selected=+$('actor').value;refresh()};$('add').onclick=()=>{invalidate();add(assets.length>1?(cast[selected]?.asset===0?1:0):0)};$('remove').onclick=()=>{invalidate();cast.splice(selected,1);selected=Math.max(0,cast.length-1);refresh()};$('scale').oninput=()=>{if(cast[selected])cast[selected].size=+$('scale').value};
-function point(e){let b=canvas.getBoundingClientRect();return [(e.clientX-b.left)*960/b.width,(e.clientY-b.top)*576/b.height]}
-canvas.onpointerdown=e=>{if(replaying)return;let [x,y]=point(e);let idx=cast.findLastIndex(a=>Math.abs(x-a.x)<a.size*140&&y>=a.y-400*a.size&&y<=a.y+6);if(idx<0)return;selected=idx;refresh();drag=[cast[idx].x-x,cast[idx].y-y];canvas.setPointerCapture(e.pointerId)};
-canvas.onpointermove=e=>{if(!drag)return;let [x,y]=point(e);cast[selected].x=x+drag[0];cast[selected].y=y+drag[1]};canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
+function point(e){
+ const rect=canvas.getBoundingClientRect();
+ return [(e.clientX-rect.left)*canvas.width/rect.width,(e.clientY-rect.top)*canvas.height/rect.height];
+}
+canvas.onpointerdown=e=>{
+ if(replaying)return;
+ const [x,y]=point(e);
+ const index=cast.findLastIndex(actor=>{
+  const frame=actorFrames.get(actor);
+  return frame&&x>=frame.left&&x<=frame.right&&y>=frame.top&&y<=frame.bottom;
+ });
+ if(index<0)return;
+ selected=index;
+ refresh();
+ const actor=cast[index],frame=actorFrames.get(actor);
+ drag={actor,x:frame.x-x,y:frame.y-y};
+ canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove=e=>{
+ if(!drag)return;
+ const [x,y]=point(e);
+ drag.actor.x=x+drag.x;
+ drag.actor.y=y+drag.y;
+};
+canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),20000)}
 $('film').onclick=()=>{if(!window.MediaRecorder||!canvas.captureStream){note('Video export is unavailable in this browser. Save scene to keep your take.');return}if(video?.state==='recording'){video.stop();return}let stream=canvas.captureStream(30),chunks=[];video=new MediaRecorder(stream);video.ondataavailable=e=>chunks.push(e.data);video.onstop=()=>{download(new Blob(chunks,{type:video.mimeType}),video.mimeType.includes('mp4')?'Performance.mp4':'Performance.webm');stream.getTracks().forEach(t=>t.stop());$('film').textContent='Export video'};video.start();$('film').textContent='Finish video';if(take.length)replay();else {playing=true;note('Recording the live stage. Choose Finish video to download.')}};
 function fields(){return {brief:$('brief').value,feedback:$('feedback').value,style:$('style').value,anatomy:$('anatomy').value}}
@@ -92,7 +162,6 @@ async function generate(revision){
 $('generate').onclick=()=>generate(false);$('revise').onclick=()=>generate(true);
 (async()=>{const rigs=await initialRigs();templates=await Promise.all([...rigs,quad()].map(loadRig));assets=templates.slice(0,2);bg={src:forestUrl,img:await image(forestUrl),brief:'Painted alpine forest clearing'};add(0);requestAnimationFrame(tick)})().catch(e=>note(e.message));
 
-$('clearKey').onclick=()=>{$('key').value='';resetImageModels();msg('Key cleared from this tab.')};
 
 function sampleMotion(keys,time){
  const index=keys.findIndex(k=>k.t>=time);
@@ -217,3 +286,31 @@ async function refreshImageModels(){
 $('loadModels').onclick=refreshImageModels;
 $('key').addEventListener('input',resetImageModels);
 $('key').addEventListener('change',()=>{if($('key').value.trim())refreshImageModels()});
+
+const rememberedKeyStorage='cutout-animatot.openai-project-key';
+$('rememberKey').onclick=()=>{
+ const key=$('key').value.trim();
+ if(!key){$('keyStatus').textContent='Enter a project key first.';$('key').focus();return}
+ try{
+  localStorage.setItem(rememberedKeyStorage,key);
+  $('keyStatus').textContent='Key saved in this browser.';
+ }catch{$('keyStatus').textContent='This browser blocked saving. The key is still available in this tab.'}
+};
+$('clearKey').onclick=()=>{
+ $('key').value='';
+ resetImageModels();
+ try{
+  localStorage.removeItem(rememberedKeyStorage);
+  $('keyStatus').textContent='Key cleared from this tab and this browser.';
+ }catch{$('keyStatus').textContent='Key cleared from this tab. Browser storage was unavailable.'}
+};
+$('key').addEventListener('input',()=>{
+ $('keyStatus').textContent='Select Remember key on this device to save this value.';
+});
+let rememberedKey;
+try{rememberedKey=localStorage.getItem(rememberedKeyStorage)}catch{/* Tab-only entry remains available. */}
+if(rememberedKey){
+ $('key').value=rememberedKey;
+ $('keyStatus').textContent='Using the key saved in this browser.';
+ refreshImageModels();
+}
