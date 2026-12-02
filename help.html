@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cutout Studio Help</title>
+<style>
+:root{color-scheme:dark;--page:#171918;--panel:#242723;--text:#eee9e0;--muted:#c7c9be;--line:#50544a;--accent:#f3bf86}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--text);font:1rem/1.65 system-ui,sans-serif}
+header,main{width:min(100% - 2rem,49rem);margin-inline:auto}
+header{padding-block:2rem 1.25rem;border-bottom:1px solid var(--line)}
+h1,h2{font-family:Georgia,serif;font-weight:400;line-height:1.2}
+h1{font-size:clamp(2rem,5vw,3.25rem);margin:.6rem 0 0}
+h2{font-size:clamp(1.4rem,4vw,1.9rem);margin:2.25rem 0 .75rem;scroll-margin-top:1.25rem}
+a{color:var(--accent);text-underline-offset:.18em}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+main{padding-bottom:3rem}
+nav{margin-top:1.25rem;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:.75rem 1.1rem}
+nav ul{display:flex;flex-wrap:wrap;gap:.3rem 1.25rem;list-style:none;padding:0;margin:0}
+p{margin:.65rem 0 1rem}
+ol,ul{padding-inline-start:1.4rem}
+li+li{margin-top:.35rem}
+nav li+li{margin-top:0}
+table{border-collapse:collapse;width:100%;margin:1rem 0}
+th,td{border:1px solid var(--line);padding:.65rem .75rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+th{background:var(--panel);color:var(--muted)}
+td:first-child{width:35%}
+@media(max-width:480px){th,td{padding:.45rem .55rem}}
+</style>
+</head>
+<body>
+<header>
+  <a href="./">Open Cutout Studio</a>
+  <h1>Cutout Studio Help</h1>
+</header>
+<main>
+  <nav aria-label="Help topics">
+    <ul>
+      <li><a href="#make-your-first-animation">First animation</a></li>
+      <li><a href="#schedule-cues-on-the-timeline">Performance timeline</a></li>
+      <li><a href="#create-characters-and-backgrounds">Characters and backgrounds</a></li>
+      <li><a href="#adjust-a-rig">Rig editor and speed</a></li>
+      <li><a href="#direct-and-record-a-performance">Live cues and recording</a></li>
+      <li><a href="#save-reopen-and-share">Saving and sharing</a></li>
+      <li><a href="#troubleshooting">Troubleshooting</a></li>
+    </ul>
+  </nav>
+<h2 id="make-your-first-animation">Make your first animation</h2>
+<ol type="1">
+<li>The stage opens with <strong>Bear Dance</strong>. Select a performer under <strong>Onstage cast</strong>, or tap the performer on the stage.</li>
+<li>Try <strong>Wave</strong>, <strong>Bow</strong> or <strong>Dance</strong> under <strong>Live cues</strong>. Drag the performer to position it and use <strong>Performer size</strong> to resize it.</li>
+<li>In <strong>Movement script</strong>, type <strong>Jump up twice</strong> and tap <strong>Script &amp; play</strong>. Simple jump requests run in the browser without an API key. Tap <strong>Replay script</strong> to play the same movement again.</li>
+<li>Tap <strong>Save character</strong> to keep the bear, its rig and its latest movement script in this browser. To keep the whole stage, tap <strong>Download scene</strong>.</li>
+</ol>
+<h2 id="schedule-cues-on-the-timeline">Schedule cues on the timeline</h2>
+<p>The <strong>Performance timeline</strong> is directly below the stage controls. Each performer has a track. To make a six-second demo with one bear and two actions:</p>
+<ol type="1">
+<li>Set <strong>Length (s)</strong> to <strong>6</strong>. Under <strong>Performer</strong>, choose <strong>Bear Dance</strong>.</li>
+<li>Set <strong>Cue time (s)</strong> to <strong>0</strong>, choose <strong>Wave</strong> under <strong>Live cue</strong>, and tap <strong>Add cue</strong>.</li>
+<li>Keep the same performer. Set <strong>Cue time (s)</strong> to <strong>3</strong>, choose <strong>Bow</strong>, and tap <strong>Add cue</strong> again.</li>
+<li>Tap <strong>Play timeline</strong>. The bear waves from the start and switches to the bow at three seconds.</li>
+</ol>
+<p>Drag the playhead to preview any moment. <strong>Pause timeline</strong> holds that position, and <strong>Stop</strong> rewinds the timeline to zero. Tap a scheduled cue to jump to it and edit its time, performer, or action, then tap <strong>Update cue</strong>. Tap <strong>Delete</strong> beside a scheduled cue to remove it and its marker.</p>
+<p>The cue picker includes built-in actions, compatible imported animations, and a performer's movement script if it has one. <strong>Download scene</strong> saves the schedule, and <strong>Open scene file</strong> restores it.</p>
+<h2 id="create-characters-and-backgrounds">Create characters and backgrounds</h2>
+<p>Open <strong>Studio API connection</strong> and enter your own OpenAI project key. Tap <strong>Remember key on this device</strong> if you want the studio to restore it in this browser. <strong>Clear key</strong> removes the saved copy. Use an OpenAI project with billing for generation. A restricted key needs permission to generate and edit images, create Chat Completions for movement scripts, and read Models for the live model list.</p>
+<ul>
+<li><strong>Character.</strong> In <strong>Characters</strong>, describe your performer. For example, enter “A red fox in a teal vest, standing upright, with its paws clear of its body.” Choose <strong>Art direction</strong> and <strong>Rig anatomy</strong>, select an <strong>OpenAI image model</strong>, then tap <strong>Create &amp; rig character</strong>. You can attach up to four references with <strong>Add reference images</strong>. The studio generates separate parts and assembles the puppet onstage.</li>
+<li><strong>Background.</strong> In <strong>Backgrounds</strong>, describe the setting. Try “A moonlit theater with a clear floor and a single warm spotlight.” Tap <strong>Create background</strong>, or choose <strong>Import background image</strong> to use an existing picture.</li>
+<li><strong>Revision.</strong> Select the character you want to change, or open the <strong>Backgrounds</strong> tab to revise the current backdrop. Enter <strong>Revision feedback</strong> and tap <strong>Revise</strong>. Specify what to change and what details to keep.</li>
+</ul>
+<h2 id="adjust-a-rig">Adjust a rig</h2>
+<p>Select a performer and tap <strong>Edit selected rig</strong>. The editor opens in <strong>Edit pivots</strong>. A pivot is the point a part rotates around, like the shoulder for an upper arm or the knee for a shin.</p>
+<ol type="1">
+<li>In <strong>Edit pivots</strong>, drag a joint marker or use <strong>Pivot joint</strong> and edit its <strong>X</strong> and <strong>Y</strong> coordinates. <strong>Reset pivot</strong> returns that joint to where it was when you opened the editor.</li>
+<li>In <strong>Pose limbs</strong>, drag a body part or choose a <strong>Joint</strong> and adjust <strong>Rotation</strong>. Tap <strong>Set keyframe</strong>, move the frame slider, and set another pose. The editor fills the frames between keyframes. Use <strong>New motion</strong> with <strong>New motion length (seconds)</strong> to start a fresh clip.</li>
+<li>To retime a clip, choose a <strong>Speed multiplier</strong> above the canvas and tap <strong>Speed up</strong>. At <strong>2×</strong>, a four-second clip becomes two seconds. Tap <strong>Play</strong> to check it or <strong>Undo</strong> to restore the previous timing.</li>
+<li>Tap <strong>Apply to stage</strong>. <strong>Apply only</strong> updates the performer and starts playback. <strong>Apply and add cue</strong> also makes the animation available under <strong>Live cues</strong> and in the timeline cue picker for performers with matching joints.</li>
+</ol>
+<p><strong>Stage</strong> shows the assembled character. <strong>Joint guides</strong> shows the animated joint positions, and <strong>Separated parts</strong> shows the individual pieces.</p>
+<h2 id="direct-and-record-a-performance">Direct and record a performance</h2>
+<p>Write movement directions in order. For example, enter “Wave twice, hold for one second, then bow.” The direction applies to the selected performer. A compound script uses OpenAI to generate timed poses. Use <strong>Replay script</strong> to review the result before scheduling it or recording.</p>
+<p>Under <strong>Live cues</strong>, tap <strong>Import animation</strong> to load a file from <strong>Save movement</strong> or <strong>Export animated rig</strong>. The imported cue can play live or be scheduled on the timeline when the selected performer's joints match.</p>
+<p>Tap <strong>Record take</strong>, perform your cues or move the cast, then tap <strong>Finish take</strong>. To record a scheduled sequence, position the timeline playhead at the desired start before tapping <strong>Record take</strong>. <strong>Replay take</strong> plays the recording. Use <strong>Fullscreen</strong> for a larger view of the stage.</p>
+<p>In a supported browser, <strong>Export video</strong> exports a recorded take. With no take, it captures the stage. Choose <strong>Finish video</strong> to end live capture, or let an active timeline finish.</p>
+<h2 id="save-reopen-and-share">Save, reopen and share</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Control</th>
+<th>What it keeps</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Save character</strong></td>
+<td>The selected character, its rig and its latest movement script in this browser. To reuse it, choose it under <strong>Saved characters in this browser</strong> and tap <strong>Add to stage</strong>.</td>
+</tr>
+<tr class="even">
+<td><strong>Save movement</strong></td>
+<td>A movement file with its pose frames and timing. Use <strong>Load movement</strong> in the editor or <strong>Import animation</strong> onstage.</td>
+</tr>
+<tr class="odd">
+<td><strong>Export rig</strong> or <strong>Export animated rig</strong></td>
+<td>A portable rig file containing the puppet parts and frame loop. Use <strong>Import prepared rig</strong> to bring it into another session.</td>
+</tr>
+<tr class="even">
+<td><strong>Download scene</strong></td>
+<td>The scene file, including the cast, placement, backdrop, movement scripts, imported cues, timeline schedule, and any recorded take. Use <strong>Open scene file</strong> to restore it.</td>
+</tr>
+<tr class="odd">
+<td><strong>Export video</strong></td>
+<td>A viewable recording for sharing. Keep the scene file if you intend to continue editing.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<table>
+<thead>
+<tr class="header">
+<th>If you see this</th>
+<th>Try this</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Edit selected rig</strong> is disabled</td>
+<td>Wait for the demo performer to load, or add or import a performer and select it in <strong>Onstage cast</strong>.</td>
+</tr>
+<tr class="even">
+<td>A joint bends from the wrong spot</td>
+<td>Move its marker in <strong>Edit pivots</strong>, preview the motion in <strong>Stage</strong>, and tap <strong>Apply to stage</strong>. Save the character again if you want to keep the adjustment.</td>
+</tr>
+<tr class="odd">
+<td>An imported animation is missing from the timeline cue picker</td>
+<td>Select a performer whose rig has the same joint IDs as the animation. Check that the animation appears under <strong>Live cues</strong>.</td>
+</tr>
+<tr class="even">
+<td>Model lookup fails</td>
+<td>Check <strong>Model conversation log</strong> for the provider error. With a restricted key, enable <strong>Models</strong> read access and use <strong>Refresh models</strong>. If lookup fails, the picker offers <strong>GPT Image 2.6 Flare</strong> and <strong>Sunburst</strong> as manual options.</td>
+</tr>
+<tr class="odd">
+<td>A character fails during rig assembly</td>
+<td>Inspect the log to see which stage failed. Try a simpler silhouette, clear separation between limbs, and the matching upright or four-legged rig.</td>
+</tr>
+<tr class="even">
+<td>A movement is off or fails</td>
+<td>Try a short direction with the intended limb, direction, count or duration. Replay and check the actual motion before saving a take. The log shows the model reply or validation error when available.</td>
+</tr>
+<tr class="odd">
+<td>A move stops short at the stage edge</td>
+<td>Move the performer farther from the edge or reduce its size. The studio limits travel and may shrink an oversized pose to keep it in frame.</td>
+</tr>
+<tr class="even">
+<td>A character is missing on another device</td>
+<td>Browser-saved characters are available in the same browser. Use a downloaded scene or exported rig to move work between devices.</td>
+</tr>
+</tbody>
+</table>
+<p>The <strong>Model conversation log</strong> opens when you submit a request and keeps up to 40 entries in the current tab, including after a refresh. Use <strong>Download log</strong> before closing the tab if you want to keep the diagnostic details.</p>
+
+</main>
+</body>
+</html>

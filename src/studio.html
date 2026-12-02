@@ -31,8 +31,10 @@ body.watching-performance{overflow:hidden}
 #timelineCues .timeline-delete{flex:none;color:#f9b5a9}
 #timelineCues button[aria-pressed=true]{border-color:#f1b86d}
 #timelineStatus:empty{display:none}
+.header-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.header-help{display:inline-flex;align-items:center;min-height:44px;padding:0 9px}
 </style>
-<header><h1>Cutout <i>Studio</i></h1><button id="editCast" data-editor="editor.html" disabled>Edit selected rig</button></header><main><div><section id="performance"><div class="bar"><h2>Performance stage</h2><span class="status"><span class="dot">●</span> <span id="mode">Rehearsal</span></span></div><div class="stage"><canvas id="stage" width="960" height="576" aria-label="Performance stage. Drag a character to position it."></canvas></div><footer><button class="primary" id="play">Pause</button><button id="stop" type="button">Stop</button><button id="record">Record take</button><button id="replay" disabled>Replay take</button><button id="film">Export video</button><button id="fullscreen" aria-pressed="false">Fullscreen</button></footer>
+<header><h1>Cutout <i>Studio</i></h1><div class="header-actions"><a class="header-help" href="help.html" target="_blank" rel="noopener">Help</a><button id="editCast" data-editor="editor.html" disabled>Edit selected rig</button></div></header><main><div><section id="performance"><div class="bar"><h2>Performance stage</h2><span class="status"><span class="dot">●</span> <span id="mode">Rehearsal</span></span></div><div class="stage"><canvas id="stage" width="960" height="576" aria-label="Performance stage. Drag a character to position it."></canvas></div><footer><button class="primary" id="play">Pause</button><button id="stop" type="button">Stop</button><button id="record">Record take</button><button id="replay" disabled>Replay take</button><button id="film">Export video</button><button id="fullscreen" aria-pressed="false">Fullscreen</button></footer>
 <div class="strip" id="timeline">
  <div class="bar"><h2>Performance timeline</h2><output id="timelinePosition" aria-label="Timeline position">0.00 s</output></div>
  <div id="timelineTransport">
