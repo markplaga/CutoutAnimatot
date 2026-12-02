@@ -127,7 +127,21 @@ function switchTab(v){drafts[tab]=fields();tab=v;let c=v==='character',d=drafts[
 $('charTab').onclick=()=>switchTab('character');$('bgTab').onclick=()=>switchTab('background');
 function readFile(f){return new Promise((resolve,reject)=>{const r=new FileReader;r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)})}
 $('bgFile').onchange=async e=>{try{let src=await readFile(e.target.files[0]),img=await image(src);invalidate();bg={src,img,brief:'Imported backdrop'};msg('Backdrop placed.')}catch{msg('Could not read this image.')}};
-$('rigFile').onchange=async e=>{try{let loaded=await loadRig(JSON.parse(await e.target.files[0].text()));invalidate();assets.push(loaded);add(assets.length-1)}catch(err){msg(err.message)}};
+$('rigFile').onchange=async e=>{
+ const input=e.currentTarget,file=input.files[0],status=$('rigImportStatus');
+ if(!file)return;
+ input.value='';
+ status.textContent='Importing rig…';
+ try{
+  const loaded=await loadRig(JSON.parse(await file.text()));
+  invalidate();
+  assets.push(loaded);
+  add(assets.length-1);
+  status.textContent='Added '+loaded.r.name+' to the stage.';
+ }catch(err){
+  status.textContent='Could not import the rig. '+err.message;
+ }
+};
 $('save').onclick=()=>{drafts[tab]=fields();download(new Blob([JSON.stringify({version:1,assets:assets.map(k=>k.r),cast,background:bg?.src,bgBrief:bg?.brief,take,clock,drafts})],{type:'application/json'}),'Cutout-Scene.json')};
 $('open').onchange=async e=>{try{let s=JSON.parse(await e.target.files[0].text());if(s.version!==1||!s.cast.every(a=>s.assets[a.asset]))throw Error('Invalid scene');let loaded=await Promise.all(s.assets.map(loadRig)),back=s.background?{src:s.background==='/forest.jpg'?forestUrl:s.background,img:await image(s.background==='/forest.jpg'?forestUrl:s.background),brief:s.bgBrief}:null;stopTake();assets=loaded;bg=back;cast=s.cast;take=s.take||[];clock=s.clock||0;selected=0;refresh();if(s.drafts){switchTab(tab);Object.assign(drafts,s.drafts);const d=drafts[tab];$('brief').value=d.brief||'';$('feedback').value=d.feedback||'';$('style').value=d.style||'Storybook gouache';$('anatomy').value=d.anatomy||'Upright human or animal'}note('Scene opened.')}catch(err){note(err.message)}};
 function surface(w,h){let c=document.createElement('canvas');c.width=w;c.height=h;return c}
