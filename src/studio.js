@@ -343,6 +343,7 @@ $('editCast').onclick=()=>{
  if(!editingActor)return;
  const url=new URL($('editCast').dataset.editor,location.href);
  url.searchParams.set('stage','1');
+ url.searchParams.set('v','rig-pivots-2');
  rigDialog.showModal();
  rigFrame.src=url.href;
 };
@@ -363,7 +364,7 @@ window.addEventListener('message',async event=>{
   actor.since=clock;
   invalidate();
   rigDialog.close();
-  note('Edited loop applied to '+loaded.r.name+'.');
+  note('Edited rig applied to '+loaded.r.name+'.')
  }catch(error){note(error.message)}
 });
 
