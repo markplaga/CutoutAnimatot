@@ -95,14 +95,48 @@ async function generate(request,env){
  const json=(body,status=200)=>Response.json({...body,trace:scrub(trace)},{status,headers:{'Cache-Control':'no-store'}});
  if(request.method!=='POST'||request.headers.get('Origin')!==PAGES_ORIGIN)return json({error:'Open the studio and submit this request there.'},403);
  const key=request.headers.get('X-Studio-Key');if(!key)return json({error:'Enter your own project key under Image generation connection, then try again.'},401);
- let {kind,brief,style,guide,slots,revision,model='gpt-image-2.6-flare'}=await request.json();if(!['character','background'].includes(kind)||typeof brief!=='string'||brief.length>6000)return json({error:'Use a request under 6,000 characters.'},400);
- const actor=kind==='character',prompt=actor?'Create a production-ready transparent character puppet PARTS ATLAS matching the supplied registration template exactly. Replace the template artwork with this requested character: '+brief+'. Art style: '+style+'. Keep same grid, facing, slot occupancy, scale relative to each cell, orientations and segment proportions. Draw each entire isolated body piece within its individual cell with 12% transparent gutter. Round off hidden joints with matching texture. No letters, labels, background, cast shadows or assembled figure. Slots read left to right then top to bottom: '+slots.join(', ')+'. '+(revision?'Preserve matching identity and existing details except the requested changes.':'Use the reference only for registration and layout; replace its character design.'):'Create a wide scenic stage background: '+brief+'. Art direction: '+style+'. Leave clear ground across lower third for performers. No actors, labels, or text. '+(revision?'Revise the supplied backdrop, preserving unrelated details.':'');
+ const {kind,brief,style,guide,slots,revision,references=[],model='gpt-image-2.6-flare'}=await request.json();
+ if(!['character','background'].includes(kind)||typeof brief!=='string'||brief.length>6000)return json({error:'Use a request under 6,000 characters.'},400);
+ const actor=kind==='character';
+ if(!Array.isArray(references)||references.length>4||(references.length&&(!actor||!guide)))return json({error:'Attach up to four reference images to a character request.'},400);
+ if(actor&&!Array.isArray(slots))return json({error:'The character is missing its rig template.'},400);
+ const imageInputs=guide?[guide,...references]:[];
+ const attachments=[];
+ let imageLength=0;
+ for(const input of imageInputs){
+  if(typeof input!=='string')return json({error:'Unsupported reference image.'},400);
+  imageLength+=input.length;
+  if(input.length>18000000||imageLength>24000000)return json({error:'Reference images are too large.'},413);
+  const match=input.match(/^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/);
+  if(!match)return json({error:'Unsupported reference image.'},400);
+  attachments.push({mime:match[1],encoded:match[2]});
+ }
+ const subject=brief?'Requested character: '+brief+'. ':'Use the supplied character reference images to identify the character. ';
+ const referenceDirection=references.length
+  ? 'Image 1 is the rig registration template and controls layout, orientation and proportions. Use images 2 onward as character design references for the face, colors, outfit and distinctive details. Apply the written changes where provided. Ignore the reference backgrounds and poses. '
+  : revision?'Preserve the existing identity and details except where the request changes them. ':'Use image 1 only for registration and layout and replace its character design. ';
+ const prompt=actor
+  ? 'Create a production-ready transparent character puppet PARTS ATLAS. '+subject+'Art style: '+style+'. '+referenceDirection+'Keep the template grid, facing, slot occupancy, scale relative to each cell, orientations and segment proportions. Draw each entire isolated body piece within its own cell with a 12% transparent gutter. Round off hidden joints with matching texture. No letters, labels, background, cast shadows or assembled figure. Slots read left to right then top to bottom: '+slots.join(', ')+'.'
+  : 'Create a wide scenic stage background: '+brief+'. Art direction: '+style+'. Leave clear ground across the lower third for performers. No actors, labels, or text. '+(revision?'Revise the supplied backdrop, preserving unrelated details.':'');
  if(!supportsStudioImages(model))return json({error:'Refresh the image-model list and choose a compatible model.'},400);
  const args={model,prompt,size:actor?'1024x1024':'1536x1024',background:actor?'transparent':'opaque',quality:'medium'};
- trace.request={...args,referenceImage:guide?'Attached (bytes omitted)':'None'};
- let headers={Authorization:'Bearer '+key},body;if(guide){if(typeof guide!=='string'||guide.length>18000000)return json({error:'Reference image is too large.'},413);let m=guide.match(/^data:(image\/(?:png|webp|jpeg));base64,([\s\S]+)$/);if(!m)return json({error:'Unsupported reference image.'},400);body=new FormData();for(let [k,v] of Object.entries(args))body.append(k,v);let bytes=Uint8Array.from(atob(m[2]),c=>c.charCodeAt(0));body.append('image',new Blob([bytes],{type:m[1]}),'reference.'+m[1].split('/')[1])}else{body=JSON.stringify(args);headers['Content-Type']='application/json'}
+ trace.request={...args,guideAttached:Boolean(guide),referenceCount:references.length};
+ const headers={Authorization:'Bearer '+key};
+ let body;
+ if(attachments.length){
+  body=new FormData();
+  for(const [name,value] of Object.entries(args))body.append(name,value);
+  attachments.forEach(({mime,encoded},index)=>{
+   const bytes=Uint8Array.from(atob(encoded),character=>character.charCodeAt(0));
+   const filename=(index===0?'guide':'reference-'+index)+'.'+mime.split('/')[1];
+   body.append(attachments.length===1?'image':'image[]',new Blob([bytes],{type:mime}),filename);
+  });
+ }else{
+  body=JSON.stringify(args);
+  headers['Content-Type']='application/json';
+ }
  trace.stage='OpenAI request';
- const response=await fetch('https://api.openai.com/v1/images/'+(guide?'edits':'generations'),{method:'POST',headers,body});
+ const response=await fetch('https://api.openai.com/v1/images/'+(attachments.length?'edits':'generations'),{method:'POST',headers,body});
  const data=await readProvider(response,trace);
  if(!response.ok)return json({error:cleanText(data.error?.message||'Image request failed',secret)},response.status);
  trace.stage='Image response';

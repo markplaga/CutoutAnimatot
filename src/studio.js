@@ -191,6 +191,62 @@ function fields(){return {brief:$('brief').value,feedback:$('feedback').value,st
 function switchTab(v){drafts[tab]=fields();tab=v;let c=v==='character',d=drafts[v];$('cast').hidden=!c;$('sets').hidden=c;$('bodyType').hidden=!c;$('charTab').classList.toggle('active',c);$('bgTab').classList.toggle('active',!c);$('brief').value=d.brief||'';$('feedback').value=d.feedback||'';$('style').value=d.style||'Storybook gouache';$('anatomy').value=d.anatomy||'Upright human or animal';$('brief').placeholder=c?'A cinnamon bear in a velvet waistcoat':'A moonlit ballroom with a clear dance floor';$('designTitle').textContent=c?'Character workshop':'Background workshop';$('generate').textContent=c?'Create & rig character':'Create background';msg('')}
 $('charTab').onclick=()=>switchTab('character');$('bgTab').onclick=()=>switchTab('background');
 function readFile(f){return new Promise((resolve,reject)=>{const r=new FileReader;r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)})}
+const characterReferences=[];
+const maxCharacterReferences=4;
+let readingReferences=false;
+const referenceStatus=text=>$('referenceStatus').textContent=text;
+function renderCharacterReferences(){
+ const container=$('referencePreviews');
+ container.replaceChildren();
+ characterReferences.forEach((reference,index)=>{
+  const item=document.createElement('li');
+  const preview=new Image();
+  preview.src=reference.src;
+  preview.alt=reference.name;
+  const remove=document.createElement('button');
+  remove.type='button';remove.textContent='Remove';
+  remove.setAttribute('aria-label','Remove '+reference.name);
+  remove.onclick=()=>{
+   characterReferences.splice(index,1);
+   renderCharacterReferences();
+   referenceStatus(characterReferences.length?characterReferences.length+' attached.':'');
+   $('referenceFile').focus();
+  };
+  item.append(preview,remove);
+  container.append(item);
+ });
+}
+$('referenceFile').onchange=async event=>{
+ const input=event.currentTarget,files=Array.from(input.files);
+ if(!files.length)return;
+ input.value='';
+ if(readingReferences)return;
+ if(files.length+characterReferences.length>maxCharacterReferences){
+  referenceStatus('Attach up to four reference images at a time.');return;
+ }
+ readingReferences=true;
+ input.disabled=true;
+ referenceStatus('Reading images…');
+ try{
+  for(const file of files){
+   const url=URL.createObjectURL(file);
+   try{
+    const preview=await image(url);
+    const scale=Math.min(1,1024/Math.max(preview.naturalWidth,preview.naturalHeight));
+    const canvas=surface(Math.max(1,Math.round(preview.naturalWidth*scale)),Math.max(1,Math.round(preview.naturalHeight*scale)));
+    const context=canvas.getContext('2d',{alpha:false});
+    context.fillStyle='#fff';
+    context.fillRect(0,0,canvas.width,canvas.height);
+    context.drawImage(preview,0,0,canvas.width,canvas.height);
+    characterReferences.push({name:file.name,src:canvas.toDataURL('image/jpeg',.88)});
+   }catch{
+    throw Error('Could not read '+file.name+'. Try a JPG, PNG, or WebP.');
+   }finally{URL.revokeObjectURL(url)}
+  }
+  referenceStatus(characterReferences.length+' attached.');
+ }catch(error){referenceStatus(error.message)}
+ finally{readingReferences=false;input.disabled=false;renderCharacterReferences()}
+};
 $('bgFile').onchange=async e=>{try{let src=await readFile(e.target.files[0]),img=await image(src);invalidate();bg={src,img,brief:'Imported backdrop'};msg('Backdrop placed.')}catch{msg('Could not read this image.')}};
 $('rigFile').onchange=async e=>{
  const input=e.currentTarget,file=input.files[0],status=$('rigImportStatus');
@@ -257,17 +313,26 @@ function split(sheet,base){let cols=Math.ceil(Math.sqrt(base.r.parts.length)),cw
  let target=surface(base.imgs[i].width,base.imgs[i].height);target.getContext('2d').drawImage(c,l,t,r-l+1,b-t+1,0,0,target.width,target.height);return {...p,image:target.toDataURL()}})}
 let templates=[];
 async function generate(revision){
- if(busy)return;const entry=startLog((revision?'Revise ':'Create ')+tab,{request:$('brief').value,feedback:$('feedback').value,style:$('style').value,model:$('imageModel').value});if(!$('key').value.trim()){$('connection').open=true;$('key').focus();endLog(entry,'Missing API key',true);msg('Enter your own project key to generate artwork.');return}let kind=tab,d=fields(),actor=cast[selected],target=actor?.asset,oldBg=bg,old=kind==='character'?assets[target]?.r?.brief:bg?.brief;
- if(!d.brief.trim()&&!revision||revision&&!d.feedback.trim()){endLog(entry,'Missing request or feedback',true);msg(revision?'Enter revision feedback.':'Describe what to create.');return}
+ if(busy)return;
+ const kind=tab,d=fields(),actor=cast[selected],target=actor?.asset,oldBg=bg,old=kind==='character'?assets[target]?.r?.brief:bg?.brief;
+ if(kind==='character'&&readingReferences){msg('Wait for the reference images to finish loading.');return}
+ const references=kind==='character'?characterReferences.map(reference=>reference.src):[];
+ const entry=startLog((revision?'Revise ':'Create ')+kind,{request:d.brief,feedback:d.feedback,style:d.style,model:$('imageModel').value,referenceCount:references.length});
+ if(!$('key').value.trim()){$('connection').open=true;$('key').focus();endLog(entry,'Missing API key',true);msg('Enter your own project key to generate artwork.');return}
+ if(revision?!d.feedback.trim():!d.brief.trim()&&!references.length){endLog(entry,'Missing request or feedback',true);msg(revision?'Enter revision feedback.':'Describe what to create'+(kind==='character'?' or add a reference image.':'.'));return}
  if(revision&&((kind==='character'&&!actor)||(kind==='background'&&!bg))){endLog(entry,'No asset selected',true);msg('Select an existing asset to revise.');return}
  const key=$('key').value.trim(),model=$('imageModel').value;
  if(!model||$('imageModel').disabled){endLog(entry,'No image model selected',true);msg('Refresh models and choose an image model.');return}
  busy=true;$('generate').disabled=$('revise').disabled=true;msg('Creating artwork…');try{
- let base;if(kind==='character')base=revision?assets[target]:d.anatomy.startsWith('Four')?templates[2]:/ballerina|human|woman|man\b|girl|boy|person|dancer|conductor/i.test(d.brief)?templates[1]:templates[0];
+ let base;
+ if(kind==='character'){
+  const human=d.anatomy==='Upright human'||(d.anatomy!=='Upright animal'&&/ballerina|human|woman|man\b|girl|boy|person|dancer|conductor/i.test(d.brief));
+  base=revision?assets[target]:d.anatomy.startsWith('Four')?templates[2]:templates[human?1:0];
+ }
  let art=kind==='character'?atlas(base):revision?oldBg.src:null;
  if(art&&!art.startsWith('data:')){let im=await image(art),c=surface(im.width,im.height);c.getContext('2d').drawImage(im,0,0);art=c.toDataURL()}
  const brief=[revision?old:'',d.brief,revision?d.feedback:''].filter(Boolean).join('. ');
- let res=await fetch(apiBase+'/api/image',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Key':key},body:JSON.stringify({kind,brief,style:d.style,guide:art,slots:base?.r.parts.map(p=>p.id),revision,model})});
+ let res=await fetch(apiBase+'/api/image',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Key':key},body:JSON.stringify({kind,brief,style:d.style,guide:art,references,slots:base?.r.parts.map(p=>p.id),revision,model})});
  entry.httpStatus=res.status;let result=await res.json();entry.exchange=result.trace;if(!res.ok){if(res.status===401){$('connection').open=true;$('key').focus()}throw Error(result.error||'Generation failed')}
  entry.stage=kind==='character'?'Image decoding and rig assembly':'Backdrop decoding';let im=await image(result.image);if(kind==='background'){invalidate();bg={src:result.image,img:im,brief}}else{let r={...base.r,name:(d.brief||old||'Performer').slice(0,56),brief,parts:split(im,base)};let a=await loadRig(r);invalidate();assets.push(a);if(revision&&cast.includes(actor)){actor.asset=assets.length-1;refresh()}else add(assets.length-1)}
  endLog(entry,'Completed');msg(kind==='character'?'Character rigged and selected. Describe its performance in Movement script.':'Backdrop placed on stage.')
