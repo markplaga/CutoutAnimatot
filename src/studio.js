@@ -20,7 +20,7 @@ async function loadRig(r){
  for(const p of r.parts){let seen=new Set(),q=p;while(q){if(seen.has(q.id)||q.parent&&!map.has(q.parent))throw Error('Invalid rig hierarchy');seen.add(q.id);q=map.get(q.parent)}if(!p.image.startsWith('data:image/'))throw Error('Embed every piece in the rig')}
  return {r,map,imgs:await Promise.all(r.parts.map(p=>image(p.image)))}
 }
-function refresh(){const s=$('actor');s.replaceChildren();cast.forEach((a,i)=>s.add(new Option(assets[a.asset].r.name+' · '+(i+1),i)));s.value=selected;$('scale').value=cast[selected]?.size||1;$('replay').disabled=!take.length;syncScript()}
+function refresh(){const s=$('actor');s.replaceChildren();cast.forEach((a,i)=>s.add(new Option(assets[a.asset].r.name+' · '+(i+1),i)));s.value=selected;$('scale').value=cast[selected]?.size||1;$('replay').disabled=!take.length;syncScript();for(const id of ['editCast','saveCharacter','exportCharacter'])$(id).disabled=!cast[selected]}
 function add(asset){cast.push({asset,x:cast.length?Math.min(800,240+cast.length*160):480,y:505,size:.9,cue:'Dance',since:clock});selected=cast.length-1;refresh()}
 function invalidate(){if(recording||replaying)stopTake();take=[];refresh()}
 const actorFrames=new WeakMap();
@@ -169,8 +169,11 @@ function sampleMotion(keys,time){
  if(index===0)return keys[0];
  const a=keys[index-1],b=keys[index],ratio=(time-a.t)/(b.t-a.t);
  const mix=(x,y)=>x+(y-x)*ratio,angles={};
+ let y=mix(a.y,b.y);
+ if(b.arc==='rise')y=a.y+(b.y-a.y)*(1-(1-ratio)**2);
+ if(b.arc==='fall')y=a.y+(b.y-a.y)*ratio**2;
  for(const id of new Set([...Object.keys(a.angles),...Object.keys(b.angles)]))angles[id]=mix(a.angles[id]||0,b.angles[id]||0);
- return {x:mix(a.x,b.x),y:mix(a.y,b.y),angles}
+ return {x:mix(a.x,b.x),y,angles}
 }
 function syncScript(){
  const a=cast[selected];$('scriptLabel').textContent=a?'Direct '+assets[a.asset].r.name:'Add a performer to script its movements';
@@ -183,6 +186,12 @@ $('scriptCreate').onclick=async()=>{
  const a=cast[selected],instruction=$('movement').value.trim(),status=$('scriptStatus');
  const entry=startLog('Script movement',{instruction,performer:a?assets[a.asset].r.name:null});
  if(!a||!instruction){endLog(entry,'Missing performer or direction',true);status.textContent='Select a performer and describe the movement.';return}
+ const jump=makeJumpMotion(instruction);
+ if(jump){
+  a.motion=jump;a.direction=instruction;
+  playScript(a);syncScript();endLog(entry,'Playing local jump sequence');
+  return
+ }
  const key=$('key').value.trim();if(!key){endLog(entry,'Missing API key',true);$('connection').open=true;$('key').focus();status.textContent='Enter your project key, then choose Script & play.';return}
  const original=a.asset,r=assets[original].r;
  $('scriptCreate').disabled=true;status.textContent='Choreographing the performance…';
@@ -314,3 +323,110 @@ if(rememberedKey){
  $('keyStatus').textContent='Using the key saved in this browser.';
  refreshImageModels();
 }
+
+function makeJumpMotion(instruction){
+ const match=instruction.trim().match(/^jump(?: up)?(?:\s+(once|twice|three times|[1-9] times?))?[.!]?$/i);
+ if(!match)return null;
+ const count=({once:1,twice:2,'three times':3})[match[1]?.toLowerCase()]||parseInt(match[1],10)||1;
+ const pose=(t,y,arc)=>({t,x:0,y,angles:{},arc});
+ const poses=[pose(0,0)];
+ for(let i=0;i<count;i++){
+  poses.push(pose(i*.7+.12,0),pose(i*.7+.36,-.16,'rise'),pose(i*.7+.6,0,'fall'));
+ }
+ return poses
+}
+
+let editingActor=null;
+const rigDialog=$('rigDialog'),rigFrame=$('rigFrame');
+$('editCast').onclick=()=>{
+ editingActor=cast[selected];
+ if(!editingActor)return;
+ const url=new URL($('editCast').dataset.editor,location.href);
+ url.searchParams.set('stage','1');
+ rigDialog.showModal();
+ rigFrame.src=url.href;
+};
+rigFrame.onload=()=>{
+ if(editingActor&&rigDialog.open)rigFrame.contentWindow.postMessage({type:'cutout:edit-rig',rig:assets[editingActor.asset].r},location.origin)
+};
+$('closeRig').onclick=()=>rigDialog.close();
+rigDialog.addEventListener('close',()=>{editingActor=null;rigFrame.removeAttribute('src')});
+window.addEventListener('message',async event=>{
+ if(event.origin!==location.origin||event.source!==rigFrame.contentWindow||event.data?.type!=='cutout:apply-rig'||!editingActor)return;
+ const actor=editingActor;
+ try{
+  const loaded=await loadRig(event.data.rig);
+  if(actor!==editingActor||!cast.includes(actor))return;
+  assets.push(loaded);
+  actor.asset=assets.length-1;
+  actor.cue='Dance';
+  actor.since=clock;
+  invalidate();
+  rigDialog.close();
+  note('Edited loop applied to '+loaded.r.name+'.');
+ }catch(error){note(error.message)}
+});
+
+const characterStatus=text=>$('characterStatus').textContent=text;
+function openCharacterDB(){
+ return new Promise((resolve,reject)=>{
+  const request=indexedDB.open('cutout-character-library',1);
+  request.onupgradeneeded=()=>request.result.createObjectStore('characters',{keyPath:'id'});
+  request.onsuccess=()=>resolve(request.result);
+  request.onerror=()=>reject(request.error);
+ });
+}
+async function characterStore(mode,operation){
+ const db=await openCharacterDB();
+ try{
+  return await new Promise((resolve,reject)=>{
+   const transaction=db.transaction('characters',mode);
+   const request=operation(transaction.objectStore('characters'));
+   transaction.oncomplete=()=>resolve(request.result);
+   transaction.onabort=()=>reject(transaction.error);
+  })
+ }finally{db.close()}
+}
+function selectSavedCharacter(){
+ $('loadCharacter').disabled=!$('savedCharacters').value;
+}
+$('savedCharacters').onchange=selectSavedCharacter;
+async function refreshCharacters(selectedId=''){
+ const entries=await characterStore('readonly',store=>store.getAll());
+ const picker=$('savedCharacters');
+ picker.replaceChildren(new Option('Choose a saved character',''),...entries.sort((a,b)=>a.rig.name.localeCompare(b.rig.name)).map(entry=>new Option(entry.rig.name,entry.id)));
+ picker.value=selectedId;
+ selectSavedCharacter();
+}
+$('saveCharacter').onclick=async()=>{
+ const actor=cast[selected];
+ if(!actor)return;
+ const rig=assets[actor.asset].r;
+ const id=actor.libraryId||crypto.randomUUID();
+ actor.libraryId=id;
+ try{
+  await characterStore('readwrite',store=>store.put({id,rig,direction:actor.direction,motion:actor.motion}));
+  await refreshCharacters(id);
+  characterStatus('Saved '+rig.name+' to this browser.');
+ }catch(error){characterStatus('Could not save the character. '+error.message)}
+};
+$('loadCharacter').onclick=async()=>{
+ try{
+  const entry=await characterStore('readonly',store=>store.get($('savedCharacters').value));
+  if(!entry)throw Error('Choose a saved character.');
+  const loaded=await loadRig(entry.rig);
+  invalidate();
+  assets.push(loaded);
+  add(assets.length-1);
+  Object.assign(cast[selected],{libraryId:entry.id,direction:entry.direction,motion:entry.motion});
+  syncScript();
+  characterStatus('Added '+entry.rig.name+' to the stage.');
+ }catch(error){characterStatus(error.message)}
+};
+$('exportCharacter').onclick=()=>{
+ const actor=cast[selected];
+ if(!actor)return;
+ const rig=assets[actor.asset].r;
+ download(new Blob([JSON.stringify(rig)],{type:'application/json'}),rig.name.replace(/[^a-z0-9]+/gi,'-')+'.rig.json');
+};
+refreshCharacters().catch(()=>characterStatus('Browser character storage is unavailable. Export and import rig files to keep characters.'));
