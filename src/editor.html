@@ -60,12 +60,13 @@ $('view').onchange=()=>{
  syncPivotControls();
 };
 $('pivotJoint').onchange=()=>{$('joint').value=$('pivotJoint').value;sync();syncPivotControls()};
-for(const id of ['pivotX','pivotY'])$(id).onchange=()=>{
+function readPivotFields(){
  const x=$('pivotX').valueAsNumber,y=$('pivotY').valueAsNumber;
- if(!Number.isFinite(x)||!Number.isFinite(y)){syncPivotControls();return}
+ if(!Number.isFinite(x)||!Number.isFinite(y))return;
  const part=rig?.parts.find(p=>p.id===$('joint').value);
- if(part)updatePivot(part,x,y);
-};
+ if(part)part.pivot=[x,y];
+}
+for(const id of ['pivotX','pivotY'])$(id).oninput=readPivotFields;
 $('resetPivot').onclick=()=>{
  const part=rig?.parts.find(p=>p.id===$('joint').value);
  if(part)updatePivot(part,...originalPivots.get(part.id));
@@ -129,6 +130,7 @@ if(embedded){
   }catch(error){message(error.message)}
  });
  $('sendRig').onclick=()=>{
+  if(editingPivots())readPivotFields();
   const frames=rig.frames.map((pose,index)=>index===frame?{...pose,angles:{...pose.angles,...edit}}:pose);
   window.parent.postMessage({type:'cutout:apply-rig',rig:{...rig,frames}},location.origin);
  };

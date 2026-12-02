@@ -343,7 +343,7 @@ $('editCast').onclick=()=>{
  if(!editingActor)return;
  const url=new URL($('editCast').dataset.editor,location.href);
  url.searchParams.set('stage','1');
- url.searchParams.set('v','rig-pivots-2');
+ url.searchParams.set('v','rig-pivots-3');
  rigDialog.showModal();
  rigFrame.src=url.href;
 };
