@@ -175,6 +175,13 @@ $('clearLog').onclick=()=>{requestHistory.length=0;saveLog();renderLog()};
 renderLog();
 
 let lookupVersion=0;
+const manualModels=['gpt-image-2.6-flare','gpt-image-2.6-sunburst'];
+function setImageModels(models,preferred){
+ const picker=$('imageModel');
+ picker.replaceChildren(...models.map(model=>new Option(model,model)));
+ picker.value=models.includes(preferred)?preferred:models.find(model=>model===manualModels[0])||models[0];
+ picker.disabled=false;
+}
 function resetImageModels(){
  lookupVersion++;
  $('imageModel').replaceChildren(new Option('Load models with your API key',''));
@@ -186,20 +193,25 @@ async function refreshImageModels(){
  const key=$('key').value.trim(),picker=$('imageModel'),status=$('modelStatus'),previous=picker.value;
  if(!key){$('connection').open=true;$('key').focus();status.textContent='Enter your OpenAI project key first.';return}
  const version=++lookupVersion;
+ const entry=startLog('Refresh image models',{});
  picker.disabled=true;$('loadModels').disabled=true;status.textContent='Checking available models…';
  try{
-  const response=await fetch(apiBase+'/api/models',{method:'POST',headers:{'X-Studio-Key':key},cache:'no-store'});
+  const response=await fetch(apiBase+'/api/models',{method:'POST',headers:{'X-Studio-Key':key},cache:'no-store',signal:AbortSignal.timeout(15000)});
+  entry.httpStatus=response.status;
   const data=await response.json();
-  if(version!==lookupVersion)return;
+  entry.exchange=data.trace;
+  if(version!==lookupVersion){endLog(entry,'Superseded by a newer lookup');return}
   if(!response.ok)throw Error(data.error||'Model lookup failed.');
   if(!data.models.length)throw Error('OpenAI listed no compatible image models for this key.');
-  picker.replaceChildren(...data.models.map(model=>new Option(model,model)));
-  picker.value=data.models.includes(previous)?previous:data.models.find(model=>model==='gpt-image-2.6-flare')||data.models[0];
-  picker.disabled=false;status.textContent='Choose the model to use for character and background artwork.';
+  setImageModels(data.models,previous);
+  endLog(entry,'Loaded '+data.models.length+' compatible models');
+  status.textContent='Choose an image model returned by OpenAI.';
  }catch(error){
-  if(version!==lookupVersion)return;
-  picker.replaceChildren(new Option('No models loaded',''));
-  status.textContent=error.message;
+  if(version!==lookupVersion){endLog(entry,'Superseded by a newer lookup');return}
+  const reason=safeLog(error.message);
+  setImageModels(manualModels,previous);
+  status.textContent=reason+' You can choose a model manually. For restricted keys, enable Models read access to refresh the live list.';
+  endLog(entry,reason,true);
  }finally{if(version===lookupVersion)$('loadModels').disabled=false}
 }
 $('loadModels').onclick=refreshImageModels;

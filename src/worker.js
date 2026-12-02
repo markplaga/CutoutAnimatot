@@ -19,9 +19,15 @@ async function motion(request){
  const key=request.headers.get('X-Studio-Key');if(!key)return reply({error:'Enter your project key.'},401);
  const {instruction,joints,width,height}=await request.json();
  if(typeof instruction!=='string'||!instruction.trim()||instruction.length>3000||!Array.isArray(joints)||!joints.length||joints.length>150)return reply({error:'Invalid movement request or rig.'},400);
- const system='You choreograph 2D hierarchical puppets. Return a JSON object with keys array, 2 to 60 full key poses {t,x,y,angles}. Start at t=0. Strictly increasing seconds, finish within 60 seconds. x,y are stage translations in units of performer height relative to start, right/down positive. angles maps exact provided joint IDs to clockwise degrees relative to parent and rest. Missing angles at each pose mean zero. Use supplied rest coordinates to find bend directions. Make every requested beat visible, including anticipation, repetitions, travel and holds as appropriate. Foot plants should remain stable. For a held pose duplicate it later. Interpolation is linear. End at the desired final pose. No executable code.';
+ const ids=new Set(joints.map(joint=>joint.id));
+ if(ids.size!==joints.length||[...ids].some(id=>typeof id!=='string'||!id))return reply({error:'The rig needs unique joint IDs.'},400);
+ const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
+ const number={type:'number'};
+ const pose=object({t:number,x:number,y:number,angles:{type:'array',items:object({id:{type:'string',enum:[...ids]},degrees:number})}});
+ const schema=object({keys:{type:'array',items:pose}});
+ const system='Choreograph a 2D puppet. Return {"keys":[...]} with 2 to 60 poses {t,x,y,angles}. Begin at t=0, increase time strictly and finish within 60 seconds. x and y are stage translations in performer heights, positive right and down, from -4 to 4. angles is an array of {id,degrees} using exact rig joint IDs and one entry per joint. Degrees are clockwise relative to parent and rest, from -360 to 360. Omitted joints are at rest. Match requested repetition counts exactly, including the number of airborne peaks for jumps. Use anticipation and recovery. Duplicate a pose at a later time to hold it. The studio interpolates linearly.';
  const messages=[{role:'system',content:system},{role:'user',content:JSON.stringify({instruction,joints,width,height})}];
- trace.request={model:'gpt-4.1-mini',messages,response_format:{type:'json_object'}};
+ trace.request={model:'gpt-4.1-mini',messages,response_format:{type:'json_schema',json_schema:{name:'puppet_choreography',strict:true,schema}}};
  trace.stage='OpenAI request';
  const res=await fetch('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(trace.request)});
  const data=await readProvider(res,trace);
@@ -29,21 +35,52 @@ async function motion(request){
  trace.reply=data.choices?.[0]?.message?.content??null;
  trace.finishReason=data.choices?.[0]?.finish_reason;
  trace.stage='Movement validation';
- const raw=JSON.parse(trace.reply)?.keys,ids=new Set(joints.map(p=>p.id));let prev=-1;
- if(!Array.isArray(raw)||raw.length<2||raw.length>60)throw Error('Invalid choreography');
- const keys=raw.map((k,i)=>{if(!Number.isFinite(k.t)||k.t<=prev||k.t>60||(!i&&k.t!==0))throw Error('Invalid timing');prev=k.t;const angles={};for(const [id,v] of Object.entries(k.angles||{})){if(!ids.has(id)||!Number.isFinite(v)||Math.abs(v)>360)throw Error('Invalid pose');angles[id]=v}const coordinate=v=>{v=v??0;if(!Number.isFinite(v)||Math.abs(v)>4)throw Error('Invalid position');return v};return {t:k.t,x:coordinate(k.x),y:coordinate(k.y),angles}});
+ const refusal=data.choices?.[0]?.message?.refusal;
+ if(refusal){trace.refusal=refusal;throw Error('OpenAI declined the movement request: '+refusal)}
+ if(!trace.reply)throw Error('OpenAI returned no movement poses.');
+ const decoded=JSON.parse(trace.reply);
+ // Recover replies produced under the previous loose JSON contract.
+ const raw=Array.isArray(decoded)?decoded:decoded?.keys??decoded?.array??decoded?.keyframes;
+ if(!Array.isArray(raw)||raw.length<2||raw.length>60)throw Error('Expected 2 to 60 movement poses.');
+ let previous=-1;
+ const keys=raw.map((pose,index)=>{
+  const label='Pose '+(index+1);
+  if(!Number.isFinite(pose?.t)||pose.t<=previous||pose.t>60||(!index&&pose.t!==0))throw Error(label+' has invalid timing. Start at 0 and use increasing times.');
+  previous=pose.t;
+  const entries=Array.isArray(pose.angles)
+   ? pose.angles.map(joint=>[joint?.id,joint?.degrees])
+   : Object.entries(pose.angles||{});
+  const seen=new Set();
+  for(const [id,value] of entries){
+   if(!ids.has(id)||seen.has(id)||!Number.isFinite(value)||Math.abs(value)>360)throw Error(label+' has an invalid joint rotation for '+id+'.');
+   seen.add(id);
+  }
+  const coordinate=value=>{
+   value=value??0;
+   if(!Number.isFinite(value)||Math.abs(value)>4)throw Error(label+' has a stage position outside the supported range.');
+   return value;
+  };
+  return {t:pose.t,x:coordinate(pose.x),y:coordinate(pose.y),angles:Object.fromEntries(entries)};
+ });
  return reply({keys})
  }catch(error){return Response.json({error:cleanText(error.message,secret),trace:scrub(trace)},{status:502,headers:{'Cache-Control':'no-store'}})}
 }
 // Puppet atlases and their revisions require image editing and transparent output.
 const supportsStudioImages=id=>typeof id==='string'&&/^gpt-image-2\.[56]-(sunburst|flare)(-\d{4}-\d{2}-\d{2})?$/.test(id);
 async function listImageModels(request){
- const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
+ const trace={stage:'OpenAI model lookup',endpoint:'/v1/models'};
+ const reply=(body,status=200)=>Response.json({...body,trace},{status,headers:{'Cache-Control':'no-store'}});
  if(request.method!=='POST'||request.headers.get('Origin')!==new URL(request.url).origin)return reply({error:'Submit from the studio.'},403);
  const key=request.headers.get('X-Studio-Key');if(!key)return reply({error:'Enter your project key.'},401);
  try{
-  const response=await fetch('https://api.openai.com/v1/models',{headers:{Authorization:'Bearer '+key}});
-  const data=await response.json();
+  const response=await fetch('https://api.openai.com/v1/models',{headers:{Authorization:'Bearer '+key},signal:AbortSignal.timeout(10000)});
+  const data=await readProvider(response,trace);
+  if(trace.providerError){
+   for(const field of Object.keys(trace.providerError)){
+    const value=trace.providerError[field];
+    if(typeof value==='string')trace.providerError[field]=cleanText(value,key);
+   }
+  }
   if(!response.ok)return reply({error:cleanText(data.error?.message||'Model lookup failed.',key)},response.status);
   if(!Array.isArray(data.data))return reply({error:'OpenAI returned an invalid model list.'},502);
   return reply({models:[...new Set(data.data.map(model=>model.id).filter(supportsStudioImages))].sort()});
