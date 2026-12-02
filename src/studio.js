@@ -50,8 +50,9 @@ function renderActor(a,cueState=a,at=clock){
  const factor=a.size*400/r.height;
  const travelX=(script?.x||0)*factor*r.height,travelY=(script?.y||0)*factor*r.height;
  function pose(p){if(poses.has(p.id))return poses.get(p.id);let [x,y]=p.pivot,[dx,dy]=f.offsets?.[p.id]||[0,0];x+=dx;y+=dy;let angle=f.angles?.[p.id]||0;
- if(cueState.cue==='Wave'&&/LArm|left_upper_forelimb/i.test(p.id))angle=-85;
- if(cueState.cue==='Wave'&&/LForearm|left_forearm/i.test(p.id))angle=-40+wave*26;
+ if(cueState.cue==='Wave'&&/^(left_arm|left_arm_hand)$/.test(p.id))angle=-85+wave*22;
+ if(cueState.cue==='Wave'&&/^(LArm|left_upper_forelimb|left_upper_arm)$/i.test(p.id))angle=-85;
+ if(cueState.cue==='Wave'&&/^(LForearm|left_forearm|left_forearm_hand)$/i.test(p.id))angle=-40+wave*26;
  if(cueState.cue==='Bow'&&/torso|head/i.test(p.id))angle=(1-Math.cos(t*3))*9;
  if(cueState.cue==='Bounce'&&!p.parent)y-=Math.abs(wave)*r.height*.09;
  let rot=angle*Math.PI/180;if(p.parent){let parent=map.get(p.parent),k=pose(parent),u=x-parent.pivot[0],v=y-parent.pivot[1];x=k.x+u*Math.cos(k.rot)-v*Math.sin(k.rot);y=k.y+u*Math.sin(k.rot)+v*Math.cos(k.rot);rot+=k.rot}
@@ -883,3 +884,152 @@ fullscreenButton.onclick=async()=>{
 };
 document.addEventListener('fullscreenchange',syncFullscreen);
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&performancePanel.classList.contains('is-fullscreen'))exitFullscreenFallback()});
+
+const partsImport=window.CutoutPartsImport;
+const partsReview=$('partsReview');
+let pendingParts=null;
+let partsImportVersion=0;
+
+function cropParts(source,regions){
+ for(const part of regions){
+  const crop=surface(part.w,part.h),context=crop.getContext('2d');
+  const output=context.createImageData(part.w,part.h);
+  for(const pixel of part.pixels){
+   const x=pixel%source.width-part.x,y=Math.floor(pixel/source.width)-part.y;
+   const from=pixel*4,to=(y*part.w+x)*4;
+   for(let channel=0;channel<4;channel++)output.data[to+channel]=source.data[from+channel];
+  }
+  context.putImageData(output,0,0);
+  part.preview=crop;
+  part.image=crop.toDataURL('image/png');
+  delete part.pixels;
+ }
+}
+
+function drawPartsReview(rig){
+ const preview=$('partsPreview'),ctx=preview.getContext('2d');
+ ctx.clearRect(0,0,preview.width,preview.height);
+ const {regions,assignment}=pendingParts;
+ if(!rig)return;
+ const scale=Math.min((preview.width-20)/rig.width,(preview.height-20)/rig.height);
+ ctx.save();
+ ctx.translate((preview.width-rig.width*scale)/2,(preview.height-rig.height*scale)/2);
+ ctx.scale(scale,scale);
+ const byId=new Map(rig.parts.map(part=>[part.id,part]));
+ rig.parts.forEach(part=>{
+  const piece=regions[assignment.indexOf(part.id)];
+  ctx.drawImage(piece.preview,...part.origin);
+ });
+ ctx.lineWidth=1/scale;
+ ctx.strokeStyle='#56d6df';
+ ctx.fillStyle='#eafaff';
+ for(const part of rig.parts){
+  const parent=byId.get(part.parent);
+  if(parent){ctx.beginPath();ctx.moveTo(...parent.pivot);ctx.lineTo(...part.pivot);ctx.stroke()}
+  ctx.beginPath();ctx.arc(...part.pivot,3/scale,0,Math.PI*2);ctx.fill();ctx.stroke();
+ }
+ ctx.restore();
+}
+
+function drawPartsSource(){
+ const {source,regions}=pendingParts;
+ const preview=$('partsSource'),ctx=preview.getContext('2d'),scale=Math.min(preview.width/source.width,preview.height/source.height);
+ const x=(preview.width-source.width*scale)/2,y=(preview.height-source.height*scale)/2;
+ ctx.clearRect(0,0,preview.width,preview.height);
+ ctx.drawImage(source,x,y,source.width*scale,source.height*scale);
+ ctx.font='bold 12px system-ui';
+ ctx.textAlign='center';ctx.textBaseline='middle';
+ regions.forEach((part,i)=>{
+  const l=x+part.x*scale,t=y+part.y*scale;
+  ctx.strokeStyle='#56d6df';ctx.strokeRect(l,t,part.w*scale,part.h*scale);
+  const cx=l+part.w*scale/2,cy=t+part.h*scale/2;
+  ctx.fillStyle='#183638';ctx.beginPath();ctx.arc(cx,cy,10,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#fff';ctx.fillText(String(i+1),cx,cy);
+ });
+}
+
+function updatePartsPreview(){
+ const state=pendingParts;
+ state.rig=null;
+ try{state.rig=partsImport.build(state.name,state.regions,state.assignment)}
+ catch(error){$('partsReviewStatus').textContent=error.message}
+ if(state.rig){
+  const unassigned=state.assignment.filter(role=>!role).length;
+  $('partsReviewStatus').textContent=unassigned?unassigned+' unassigned '+(unassigned===1?'piece will':'pieces will')+' be left out.':'Check the proposed joints before adding the rig.';
+ }
+ $('confirmParts').disabled=!state.rig;
+ drawPartsReview(state.rig);
+}
+
+function renderPartsRoles(){
+ const {regions,assignment}=pendingParts,list=$('partsRoles');
+ list.replaceChildren(...regions.map((region,index)=>{
+  const row=document.createElement('li'),thumb=new Image(),label=document.createElement('label'),picker=document.createElement('select');
+  thumb.src=region.image;thumb.alt='';
+  label.textContent='Piece '+(index+1);
+  label.htmlFor=picker.id='partRole'+index;
+  picker.add(new Option('Unassigned',''));
+  for(const role of partsImport.roles)picker.add(new Option(partsImport.label(role),role));
+  picker.value=assignment[index];
+  picker.onchange=()=>{assignment[index]=picker.value;updatePartsPreview()};
+  row.append(thumb,label,picker);
+  return row;
+ }));
+ updatePartsPreview();
+}
+
+$('partsFile').onchange=async event=>{
+ const input=event.currentTarget,file=input.files[0],status=$('partsImportStatus');
+ input.value='';
+ if(!file)return;
+ const version=++partsImportVersion;
+ const url=URL.createObjectURL(file);
+ status.textContent='Finding character parts…';
+ try{
+  const art=await image(url);
+  if(version!==partsImportVersion)return;
+  if(art.naturalWidth*art.naturalHeight>partsImport.maxPixels)throw Error('Choose an image with 8 million pixels or fewer.');
+  const source=surface(art.naturalWidth,art.naturalHeight),ctx=source.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(art,0,0);
+  const pixels=ctx.getImageData(0,0,source.width,source.height);
+  const hasAlpha=pixels.data.some((value,index)=>index%4===3&&value===0);
+  const white=!hasAlpha&&partsImport.removeWhiteBackground(pixels);
+  if(!hasAlpha&&!white)throw Error('Use a transparent PNG or a sheet with a solid white background.');
+  const regions=partsImport.detect(pixels);
+  const assignment=partsImport.suggest(regions);
+  cropParts(pixels,regions);
+  if(white)ctx.putImageData(pixels,0,0);
+  pendingParts={name:file.name.replace(/\.[^.]+$/,'').trim()||'Imported character',source,regions,assignment};
+  $('partsReviewCount').textContent=regions.length+' separated pieces found. '+(white?'White background removed. ':'')+'Left and right are the character’s.';
+  drawPartsSource();
+  renderPartsRoles();
+  partsReview.showModal();
+  status.textContent='';
+ }catch(error){
+  if(version===partsImportVersion)status.textContent='Could not import parts. '+error.message;
+ }finally{URL.revokeObjectURL(url)}
+};
+$('swapPartsSides').onclick=()=>{
+ pendingParts.assignment=pendingParts.assignment.map(role=>role.replace(/^(left|right)_/,(_,side)=>side==='left'?'right_':'left_'));
+ renderPartsRoles();
+};
+$('cancelParts').onclick=()=>partsReview.close();
+partsReview.addEventListener('close',()=>{if(!partsReview.open)pendingParts=null});
+$('confirmParts').onclick=async()=>{
+ const state=pendingParts,rig=state?.rig;
+ if(!rig)return;
+ $('confirmParts').disabled=true;
+ try{
+  const asset=await loadRig(rig);
+  if(state!==pendingParts||rig!==state.rig||!partsReview.open)return;
+  invalidate();
+  assets.push(asset);add(assets.length-1);
+  cast[selected].cue='Still';
+  partsReview.close();
+  $('partsImportStatus').textContent='Added '+asset.r.name+' to the stage. Use Edit selected rig to adjust joints.';
+ }catch(error){
+  if(state!==pendingParts)return;
+  $('partsReviewStatus').textContent=error.message;
+  $('confirmParts').disabled=false;
+ }
+};
