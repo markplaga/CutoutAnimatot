@@ -343,7 +343,7 @@ $('editCast').onclick=()=>{
  if(!editingActor)return;
  const url=new URL($('editCast').dataset.editor,location.href);
  url.searchParams.set('stage','1');
- url.searchParams.set('v','rig-pivots-3');
+ url.searchParams.set('v','keyframe-editor-1');
  rigDialog.showModal();
  rigFrame.src=url.href;
 };
@@ -431,3 +431,27 @@ $('exportCharacter').onclick=()=>{
  download(new Blob([JSON.stringify(rig)],{type:'application/json'}),rig.name.replace(/[^a-z0-9]+/gi,'-')+'.rig.json');
 };
 refreshCharacters().catch(()=>characterStatus('Browser character storage is unavailable. Export and import rig files to keep characters.'));
+
+const performancePanel=$('performance'), fullscreenButton=$('fullscreen');
+function syncFullscreen(){
+ const active=document.fullscreenElement===performancePanel||performancePanel.classList.contains('is-fullscreen');
+ fullscreenButton.textContent=active?'Exit fullscreen':'Fullscreen';
+ fullscreenButton.setAttribute('aria-pressed',String(active));
+}
+function exitFullscreenFallback(){
+ performancePanel.classList.remove('is-fullscreen');
+ document.body.classList.remove('watching-performance');
+ syncFullscreen();
+}
+fullscreenButton.onclick=async()=>{
+ if(document.fullscreenElement===performancePanel){await document.exitFullscreen();return}
+ if(performancePanel.classList.contains('is-fullscreen')){exitFullscreenFallback();return}
+ if(performancePanel.requestFullscreen){
+  try{await performancePanel.requestFullscreen();syncFullscreen();return}catch{/* Use the in-page viewer when native fullscreen is unavailable. */}
+ }
+ performancePanel.classList.add('is-fullscreen');
+ document.body.classList.add('watching-performance');
+ syncFullscreen();
+};
+document.addEventListener('fullscreenchange',syncFullscreen);
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&performancePanel.classList.contains('is-fullscreen'))exitFullscreenFallback()});
