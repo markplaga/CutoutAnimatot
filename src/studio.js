@@ -12,6 +12,7 @@ async function initialRigs(){
 }
 const $=id=>document.getElementById(id), canvas=$('stage'), ctx=canvas.getContext('2d'), note=s=>$('note').textContent=s, msg=s=>$('msg').textContent=s;
 let assets=[],cast=[],bg=null,selected=0,tab='character',playing=true,clock=0,last=0,recording=false,replaying=false,take=[],start=0,replayTime=0,video=null,drag=null,busy=false;
+let importedCues=[];
 const drafts={character:{},background:{}};
 async function image(src){const i=new Image();i.src=src;await i.decode();return i}
 async function loadRig(r){
@@ -38,7 +39,10 @@ function fitActorToStage(bounds,x,y,scale){
 }
 
 function renderActor(a){
- const {r,map,imgs}=assets[a.asset],t=(clock-a.since)/1000,loop=r.frames[Math.floor(Math.max(t,0)*r.fps)%r.frames.length],script=a.cue==='Script'&&a.motion?sampleMotion(a.motion,t):null,f=script||(a.cue==='Dance'?loop:{}),poses=new Map(),wave=Math.sin(t*5);
+ const {r,map,imgs}=assets[a.asset],t=(clock-a.since)/1000;
+ const animation=a.cue==='Dance'?r:a.cue==='Imported'?importedCues[a.importedCue]:null;
+ const script=a.cue==='Script'&&a.motion?sampleMotion(a.motion,t):null;
+ const f=script||(animation?animation.frames[Math.floor(Math.max(t,0)*animation.fps)%animation.frames.length]:{}),poses=new Map(),wave=Math.sin(t*5);
  const factor=a.size*400/r.height;
  const travelX=(script?.x||0)*factor*r.height,travelY=(script?.y||0)*factor*r.height;
  function pose(p){if(poses.has(p.id))return poses.get(p.id);let [x,y]=p.pivot,[dx,dy]=f.offsets?.[p.id]||[0,0];x+=dx;y+=dy;let angle=f.angles?.[p.id]||0;
@@ -93,7 +97,68 @@ function stopTake(){recording=false;replaying=false;$('record').textContent='Rec
 function replay(){if(!take.length)return;replaying=true;playing=false;replayTime=0;$('mode').textContent='Playing take';$('play').textContent='Play'}
 $('record').onclick=()=>{if(recording){stopTake();note('Take ready for replay.');return}take=[];recording=true;replaying=false;playing=true;start=performance.now();$('play').textContent='Pause';$('record').textContent='Finish take';$('mode').textContent='Recording'};
 $('replay').onclick=replay;$('play').onclick=()=>{if(replaying)stopTake();playing=!playing;$('play').textContent=playing?'Pause':'Play'};
-for(const cue of ['Dance','Wave','Bow','Bounce','Still']){let b=document.createElement('button');b.className='cue';b.textContent=cue;b.onclick=()=>{if(!cast[selected]||replaying)return;Object.assign(cast[selected],{cue,since:clock});note(cue+' cued');logLocal(cue)};$('cues').append(b)}
+const cueStatus=text=>$('cueStatus').textContent=text;
+function addCueButton(container,label,activate){
+ const button=document.createElement('button');
+ button.type='button';button.className='cue';button.textContent=label;
+ button.onclick=activate;container.append(button);
+}
+for(const cue of ['Dance','Wave','Bow','Bounce','Still']){
+ addCueButton($('cues'),cue,()=>{
+  if(!cast[selected]||replaying)return;
+  Object.assign(cast[selected],{cue,since:clock});
+  note(cue+' cued');logLocal(cue);
+ });
+}
+function validateCue(clip){
+ if(!clip||typeof clip.name!=='string'||!clip.name.trim()||!Number.isFinite(clip.fps)||clip.fps<=0||
+   !Array.isArray(clip.joints)||!clip.joints.length||!Array.isArray(clip.frames)||!clip.frames.length)throw Error('Missing animation name, timing, joints, or frames.');
+ const ids=new Set(clip.joints);
+ if(ids.size!==clip.joints.length||clip.joints.some(id=>typeof id!=='string'||!id))throw Error('Invalid animation joint IDs.');
+ const isObject=value=>value&&typeof value==='object'&&!Array.isArray(value);
+ for(const frame of clip.frames){
+  if(!isObject(frame))throw Error('Invalid animation frame.');
+  if(frame.angles!==undefined&&(!isObject(frame.angles)||Object.entries(frame.angles).some(([id,angle])=>!ids.has(id)||!Number.isFinite(angle))))throw Error('Invalid animation joint angle.');
+  if(frame.offsets!==undefined&&(!isObject(frame.offsets)||Object.entries(frame.offsets).some(([id,pair])=>!ids.has(id)||!Array.isArray(pair)||pair.length!==2||!pair.every(Number.isFinite))))throw Error('Invalid animation joint offset.');
+ }
+ return clip;
+}
+function renderImportedCues(){
+ const container=$('importedCues');
+ container.replaceChildren();
+ importedCues.forEach((clip,index)=>addCueButton(container,clip.name,()=>{
+  if(replaying)return;
+  const actor=cast[selected];
+  if(!actor){cueStatus('Select a performer to play this cue.');return}
+  const rig=assets[actor.asset].r;
+  const ids=new Set(rig.parts.map(part=>part.id));
+  if(ids.size!==clip.joints.length||clip.joints.some(id=>!ids.has(id))){
+   cueStatus('Select a performer with matching joints to play '+clip.name+'.');return;
+  }
+  Object.assign(actor,{cue:'Imported',importedCue:index,since:clock});
+  playing=true;$('play').textContent='Pause';
+  cueStatus('Playing '+clip.name+'.');logLocal(clip.name);
+ }));
+}
+$('cueFile').onchange=async event=>{
+ const input=event.currentTarget,file=input.files[0],sceneCues=importedCues;
+ if(!file)return;
+ input.value='';
+ try{
+  const animation=JSON.parse(await file.text());
+  const joints=animation?.format==='cutout-motion-1'?animation.joints:
+   Array.isArray(animation?.parts)?animation.parts.map(part=>part?.id):null;
+  if(!joints)throw Error('Choose a JSON file from Save movement or Export animated rig.');
+  const name=file.name.replace(/(?:\.(?:motion|rig))?\.json$/i,'').trim()||'Imported animation';
+  const clip=validateCue({name,fps:animation.fps,joints,frames:animation.frames});
+  if(sceneCues!==importedCues)return;
+  importedCues.push(clip);
+  renderImportedCues();
+  cueStatus('Added '+clip.name+' to Live cues.');
+ }catch(error){
+  if(sceneCues===importedCues)cueStatus('Could not import animation. '+error.message);
+ }
+};
 $('actor').onchange=()=>{selected=+$('actor').value;refresh()};$('add').onclick=()=>{invalidate();add(assets.length>1?(cast[selected]?.asset===0?1:0):0)};$('remove').onclick=()=>{invalidate();cast.splice(selected,1);selected=Math.max(0,cast.length-1);refresh()};$('scale').oninput=()=>{if(cast[selected])cast[selected].size=+$('scale').value};
 function point(e){
  const rect=canvas.getBoundingClientRect();
@@ -142,8 +207,42 @@ $('rigFile').onchange=async e=>{
   status.textContent='Could not import the rig. '+err.message;
  }
 };
-$('save').onclick=()=>{drafts[tab]=fields();download(new Blob([JSON.stringify({version:1,assets:assets.map(k=>k.r),cast,background:bg?.src,bgBrief:bg?.brief,take,clock,drafts})],{type:'application/json'}),'Cutout-Scene.json')};
-$('open').onchange=async e=>{try{let s=JSON.parse(await e.target.files[0].text());if(s.version!==1||!s.cast.every(a=>s.assets[a.asset]))throw Error('Invalid scene');let loaded=await Promise.all(s.assets.map(loadRig)),back=s.background?{src:s.background==='/forest.jpg'?forestUrl:s.background,img:await image(s.background==='/forest.jpg'?forestUrl:s.background),brief:s.bgBrief}:null;stopTake();assets=loaded;bg=back;cast=s.cast;take=s.take||[];clock=s.clock||0;selected=0;refresh();if(s.drafts){switchTab(tab);Object.assign(drafts,s.drafts);const d=drafts[tab];$('brief').value=d.brief||'';$('feedback').value=d.feedback||'';$('style').value=d.style||'Storybook gouache';$('anatomy').value=d.anatomy||'Upright human or animal'}note('Scene opened.')}catch(err){note(err.message)}};
+$('save').onclick=()=>{
+ drafts[tab]=fields();
+ const scene={version:1,assets:assets.map(asset=>asset.r),cast,background:bg?.src,bgBrief:bg?.brief,take,clock,drafts,importedCues};
+ download(new Blob([JSON.stringify(scene)],{type:'application/json'}),'Cutout-Scene.json');
+};
+$('open').onchange=async event=>{
+ const input=event.currentTarget,file=input.files[0];
+ if(!file)return;
+ input.value='';
+ try{
+  const scene=JSON.parse(await file.text());
+  if(scene.version!==1||!Array.isArray(scene.assets)||!Array.isArray(scene.cast))throw Error('Invalid scene.');
+  const clips=scene.importedCues===undefined?[]:scene.importedCues;
+  if(!Array.isArray(clips))throw Error('Invalid scene animations.');
+  clips.forEach(validateCue);
+  const validCast=actors=>Array.isArray(actors)&&actors.every(actor=>
+   scene.assets[actor?.asset]&&(actor.cue!=='Imported'||(Number.isInteger(actor.importedCue)&&clips[actor.importedCue])));
+  const recorded=scene.take??[];
+  if(!validCast(scene.cast)||!Array.isArray(recorded)||recorded.some(frame=>!validCast(frame?.cast)))throw Error('Invalid scene cast or take.');
+  const loaded=await Promise.all(scene.assets.map(loadRig));
+  const src=scene.background==='/forest.jpg'?forestUrl:scene.background;
+  const backdrop=src?{src,img:await image(src),brief:scene.bgBrief}:null;
+  stopTake();
+  assets=loaded;bg=backdrop;cast=scene.cast;take=recorded;clock=scene.clock||0;selected=0;
+  importedCues=clips;
+  renderImportedCues();cueStatus('');refresh();
+  if(scene.drafts){
+   switchTab(tab);
+   Object.assign(drafts,scene.drafts);
+   const draft=drafts[tab];
+   $('brief').value=draft.brief||'';$('feedback').value=draft.feedback||'';
+   $('style').value=draft.style||'Storybook gouache';$('anatomy').value=draft.anatomy||'Upright human or animal';
+  }
+  note('Scene opened.');
+ }catch(error){note(error.message)}
+};
 function surface(w,h){let c=document.createElement('canvas');c.width=w;c.height=h;return c}
 function quad(){
  const parts=[];function segment(id,parent,x,y,X,Y,r){let dx=X-x,dy=Y-y,minX=Math.floor(Math.min(x,X)-r),minY=Math.floor(Math.min(y,Y)-r),c=surface(Math.ceil(Math.abs(dx)+2*r+1),Math.ceil(Math.abs(dy)+2*r+1)),g=c.getContext('2d');g.lineWidth=r*2;g.lineCap='round';g.strokeStyle='#af9473';g.beginPath();g.moveTo(x-minX,y-minY);g.lineTo(X-minX,Y-minY);g.stroke();parts.push({id,parent,pivot:[x,y],origin:[minX,minY],image:c.toDataURL()})}
@@ -232,7 +331,7 @@ function saveLog(){
 }
 function logLocal(action){
  const performer=cast[selected];
- const entry=startLog(action,{performer:assets[performer.asset].r.name});
+ const entry=startLog(action,{performer:assets[performer.asset].r.name},false);
  endLog(entry,'Played locally · no model request');
 }
 function safeLog(value){
@@ -243,14 +342,15 @@ function safeLog(value){
   return v.replace(/sk-[a-zA-Z0-9_*-]{4,}/g,'[redacted]').replace(/data:image[/][^;]+;base64,[a-zA-Z0-9+/=]+/gi,'[image omitted]');
  }))
 }
-function startLog(action,input){
+function startLog(action,input,reveal=true){
  const entry={time:new Date().toISOString(),action,input:safeLog(input),status:'Pending'};
  requestHistory.unshift(entry);if(requestHistory.length>40)requestHistory.pop();
- $('logPanel').open=true;saveLog();renderLog();return entry
+ if(reveal)$('logPanel').open=true;
+ saveLog();renderLog();return entry
 }
-function endLog(entry,status,failed=false){
+function endLog(entry,status,failed=false,reveal=true){
  entry.status=failed?'Failed':'Complete';entry.result=safeLog(status);if(entry.exchange)entry.exchange=safeLog(entry.exchange);
- saveLog();renderLog();if(failed)$('logPanel').open=true
+ saveLog();renderLog();if(failed&&reveal)$('logPanel').open=true
 }
 function renderLog(){
  const box=$('logEntries'),open=new Set([...box.querySelectorAll('details[open]')].map(n=>n.dataset.time));box.replaceChildren();$('logEmpty').hidden=!!requestHistory.length;$('logCount').textContent='· '+requestHistory.length;
@@ -281,11 +381,11 @@ function resetImageModels(){
  $('loadModels').disabled=false;
  $('modelStatus').textContent='Lists models compatible with transparent puppet artwork and image editing.';
 }
-async function refreshImageModels(){
+async function refreshImageModels(reveal=true){
  const key=$('key').value.trim(),picker=$('imageModel'),status=$('modelStatus'),previous=picker.value;
  if(!key){$('connection').open=true;$('key').focus();status.textContent='Enter your OpenAI project key first.';return}
  const version=++lookupVersion;
- const entry=startLog('Refresh image models',{});
+ const entry=startLog('Refresh image models',{},reveal);
  picker.disabled=true;$('loadModels').disabled=true;status.textContent='Checking available models…';
  try{
   const response=await fetch(apiBase+'/api/models',{method:'POST',headers:{'X-Studio-Key':key},cache:'no-store',signal:AbortSignal.timeout(15000)});
@@ -303,10 +403,10 @@ async function refreshImageModels(){
   const reason=safeLog(error.message);
   setImageModels(manualModels,previous);
   status.textContent=reason+' You can choose a model manually. For restricted keys, enable Models read access to refresh the live list.';
-  endLog(entry,reason,true);
+  endLog(entry,reason,true,reveal);
  }finally{if(version===lookupVersion)$('loadModels').disabled=false}
 }
-$('loadModels').onclick=refreshImageModels;
+$('loadModels').onclick=()=>refreshImageModels();
 $('key').addEventListener('input',resetImageModels);
 $('key').addEventListener('change',()=>{if($('key').value.trim())refreshImageModels()});
 
@@ -335,7 +435,7 @@ try{rememberedKey=localStorage.getItem(rememberedKeyStorage)}catch{/* Tab-only e
 if(rememberedKey){
  $('key').value=rememberedKey;
  $('keyStatus').textContent='Using the key saved in this browser.';
- refreshImageModels();
+ refreshImageModels(false);
 }
 
 function makeJumpMotion(instruction){
