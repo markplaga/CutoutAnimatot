@@ -13,6 +13,10 @@ async function initialRigs(){
 const $=id=>document.getElementById(id), canvas=$('stage'), ctx=canvas.getContext('2d'), note=s=>$('note').textContent=s, msg=s=>$('msg').textContent=s;
 let assets=[],cast=[],bg=null,selected=0,tab='character',playing=true,clock=0,last=0,recording=false,replaying=false,take=[],start=0,replayTime=0,video=null,drag=null,busy=false;
 let importedCues=[];
+const liveCueNames=['Dance','Wave','Bow','Bounce','Still'];
+const timelineMax=3600;
+const timeline={length:12,cues:[]};
+let timelineTime=0,timelineActive=false,editingTimelineCue=null;
 const drafts={character:{},background:{}};
 async function image(src){const i=new Image();i.src=src;await i.decode();return i}
 async function loadRig(r){
@@ -21,7 +25,7 @@ async function loadRig(r){
  for(const p of r.parts){let seen=new Set(),q=p;while(q){if(seen.has(q.id)||q.parent&&!map.has(q.parent))throw Error('Invalid rig hierarchy');seen.add(q.id);q=map.get(q.parent)}if(!p.image.startsWith('data:image/'))throw Error('Embed every piece in the rig')}
  return {r,map,imgs:await Promise.all(r.parts.map(p=>image(p.image)))}
 }
-function refresh(){const s=$('actor');s.replaceChildren();cast.forEach((a,i)=>s.add(new Option(assets[a.asset].r.name+' · '+(i+1),i)));s.value=selected;$('scale').value=cast[selected]?.size||1;$('replay').disabled=!take.length;syncScript();for(const id of ['editCast','saveCharacter','exportCharacter'])$(id).disabled=!cast[selected]}
+function refresh(){const s=$('actor');s.replaceChildren();cast.forEach((a,i)=>s.add(new Option(performerName(i),i)));s.value=selected;$('scale').value=cast[selected]?.size||1;$('replay').disabled=!take.length;syncScript();for(const id of ['editCast','saveCharacter','exportCharacter'])$(id).disabled=!cast[selected];renderTimeline()}
 function add(asset){cast.push({asset,x:cast.length?Math.min(800,240+cast.length*160):480,y:505,size:.9,cue:'Dance',since:clock});selected=cast.length-1;refresh()}
 function invalidate(){if(recording||replaying)stopTake();take=[];refresh()}
 const actorFrames=new WeakMap();
@@ -38,18 +42,18 @@ function fitActorToStage(bounds,x,y,scale){
  };
 }
 
-function renderActor(a){
- const {r,map,imgs}=assets[a.asset],t=(clock-a.since)/1000;
- const animation=a.cue==='Dance'?r:a.cue==='Imported'?importedCues[a.importedCue]:null;
- const script=a.cue==='Script'&&a.motion?sampleMotion(a.motion,t):null;
+function renderActor(a,cueState=a,at=clock){
+ const {r,map,imgs}=assets[a.asset],t=(at-cueState.since)/1000;
+ const animation=cueState.cue==='Dance'?r:cueState.cue==='Imported'?importedCues[cueState.importedCue]:null;
+ const script=cueState.cue==='Script'&&a.motion?sampleMotion(a.motion,t):null;
  const f=script||(animation?animation.frames[Math.floor(Math.max(t,0)*animation.fps)%animation.frames.length]:{}),poses=new Map(),wave=Math.sin(t*5);
  const factor=a.size*400/r.height;
  const travelX=(script?.x||0)*factor*r.height,travelY=(script?.y||0)*factor*r.height;
  function pose(p){if(poses.has(p.id))return poses.get(p.id);let [x,y]=p.pivot,[dx,dy]=f.offsets?.[p.id]||[0,0];x+=dx;y+=dy;let angle=f.angles?.[p.id]||0;
- if(a.cue==='Wave'&&/LArm|left_upper_forelimb/i.test(p.id))angle=-85;
- if(a.cue==='Wave'&&/LForearm|left_forearm/i.test(p.id))angle=-40+wave*26;
- if(a.cue==='Bow'&&/torso|head/i.test(p.id))angle=(1-Math.cos(t*3))*9;
- if(a.cue==='Bounce'&&!p.parent)y-=Math.abs(wave)*r.height*.09;
+ if(cueState.cue==='Wave'&&/LArm|left_upper_forelimb/i.test(p.id))angle=-85;
+ if(cueState.cue==='Wave'&&/LForearm|left_forearm/i.test(p.id))angle=-40+wave*26;
+ if(cueState.cue==='Bow'&&/torso|head/i.test(p.id))angle=(1-Math.cos(t*3))*9;
+ if(cueState.cue==='Bounce'&&!p.parent)y-=Math.abs(wave)*r.height*.09;
  let rot=angle*Math.PI/180;if(p.parent){let parent=map.get(p.parent),k=pose(parent),u=x-parent.pivot[0],v=y-parent.pivot[1];x=k.x+u*Math.cos(k.rot)-v*Math.sin(k.rot);y=k.y+u*Math.sin(k.rot)+v*Math.cos(k.rot);rot+=k.rot}
  let k={x,y,rot};poses.set(p.id,k);return k}
  // Bound every rotated sprite in the current pose, including limbs beyond the rest silhouette.
@@ -88,20 +92,41 @@ function renderActor(a){
  }
  ctx.restore();
 }
-function paint(){ctx.fillStyle='#29382e';ctx.fillRect(0,0,960,576);if(bg){let s=Math.max(960/bg.img.width,576/bg.img.height);ctx.drawImage(bg.img,(960-bg.img.width*s)/2,(576-bg.img.height*s)/2,bg.img.width*s,bg.img.height*s)}cast.forEach(renderActor)}
-function tick(now){let dt=last?Math.min(100,now-last):0;last=now;if(playing)clock+=dt;
- if(recording&&(!take.length||now-start-take.at(-1).t>=50))take.push({t:now-start,clock,cast:structuredClone(cast)});
+function paint(){ctx.fillStyle='#29382e';ctx.fillRect(0,0,960,576);if(bg){let s=Math.max(960/bg.img.width,576/bg.img.height);ctx.drawImage(bg.img,(960-bg.img.width*s)/2,(576-bg.img.height*s)/2,bg.img.width*s,bg.img.height*s)}
+ cast.forEach((actor,index)=>{
+  if(timelineActive)renderActor(actor,timelineCueState(index),timelineTime*1000);
+  else renderActor(actor);
+ });
+}
+function tick(now){let dt=last?Math.min(100,now-last):0;last=now;
+ const advancingTimeline=playing&&timelineActive;
+ if(advancingTimeline){timelineTime=Math.min(timeline.length,timelineTime+dt/1000);updateTimelinePosition()}
+ else if(playing)clock+=dt;
+ const timelineEnded=advancingTimeline&&timelineTime>=timeline.length;
+ if(recording&&(timelineEnded||!take.length||now-start-take.at(-1).t>=50)){
+  const frameCast=timelineActive?cast.map((actor,index)=>({...actor,...timelineCueState(index)})):cast;
+  take.push({t:now-start,clock:timelineActive?timelineTime*1000:clock,cast:structuredClone(frameCast)});
+ }
+ if(timelineEnded){
+  playing=false;syncTransport();
+  if(recording){stopTake();note('Timeline take ready for replay.')}
+  if(video?.state==='recording')video.stop();
+ }
  if(replaying){replayTime+=dt;let i=take.findLastIndex(k=>k.t<=replayTime);if(i>=0){clock=take[i].clock;cast=structuredClone(take[i].cast)}if(replayTime>=take.at(-1).t){stopTake();if(video?.state==='recording')video.stop()}}
  paint();requestAnimationFrame(tick)}
 function stopTake(){recording=false;replaying=false;$('record').textContent='Record take';$('mode').textContent='Rehearsal';refresh()}
-function replay(){if(!take.length)return;replaying=true;playing=false;replayTime=0;$('mode').textContent='Playing take';$('play').textContent='Play'}
-$('record').onclick=()=>{if(recording){stopTake();note('Take ready for replay.');return}take=[];recording=true;replaying=false;playing=true;start=performance.now();$('play').textContent='Pause';$('record').textContent='Finish take';$('mode').textContent='Recording'};
-$('replay').onclick=replay;$('play').onclick=()=>{if(replaying)stopTake();playing=!playing;$('play').textContent=playing?'Pause':'Play'};
+function replay(){if(!take.length)return;timelineActive=false;replaying=true;playing=false;replayTime=0;$('mode').textContent='Playing take';syncTransport()}
+$('record').onclick=()=>{if(recording){stopTake();note('Take ready for replay.');return}take=[];recording=true;replaying=false;playing=true;start=performance.now();rewindFinishedTimeline();syncTransport();$('record').textContent='Finish take';$('mode').textContent='Recording'};
+$('replay').onclick=replay;$('play').onclick=()=>{if(replaying)stopTake();playing=!playing;if(playing)rewindFinishedTimeline();syncTransport()};
 $('stop').onclick=()=>{
  const opening=take[0];
  playing=false;
  replayTime=0;
  if(video?.state==='recording')video.stop();
+ if(timelineActive){
+  timelineTime=0;stopTake();updateTimelinePosition();syncTransport();paint();
+  return;
+ }
  if(opening){
   clock=opening.clock;
   cast=structuredClone(opening.cast);
@@ -111,7 +136,7 @@ $('stop').onclick=()=>{
  }
  selected=Math.min(selected,Math.max(0,cast.length-1));
  stopTake();
- $('play').textContent='Play';
+ syncTransport();
  paint();
 };
 const cueStatus=text=>$('cueStatus').textContent=text;
@@ -120,9 +145,10 @@ function addCueButton(container,label,activate){
  button.type='button';button.className='cue';button.textContent=label;
  button.onclick=activate;container.append(button);
 }
-for(const cue of ['Dance','Wave','Bow','Bounce','Still']){
+for(const cue of liveCueNames){
  addCueButton($('cues'),cue,()=>{
   if(!cast[selected]||replaying)return;
+  leaveTimeline();
   Object.assign(cast[selected],{cue,since:clock});
   note(cue+' cued');logLocal(cue);
  });
@@ -147,11 +173,10 @@ function renderImportedCues(){
   if(replaying)return;
   const actor=cast[selected];
   if(!actor){cueStatus('Select a performer to play this cue.');return}
-  const rig=assets[actor.asset].r;
-  const ids=new Set(rig.parts.map(part=>part.id));
-  if(ids.size!==clip.joints.length||clip.joints.some(id=>!ids.has(id))){
+  if(!cueFitsRig(clip,assets[actor.asset].r)){
    cueStatus('Select a performer with matching joints to play '+clip.name+'.');return;
   }
+  leaveTimeline();
   Object.assign(actor,{cue:'Imported',importedCue:index,since:clock});
   playing=true;$('play').textContent='Pause';
   cueStatus('Playing '+clip.name+'.');logLocal(clip.name);
@@ -160,7 +185,159 @@ function renderImportedCues(){
 function addImportedCue(clip){
  importedCues.push(clip);
  renderImportedCues();
+ renderTimelineCueOptions();
  cueStatus('Added '+clip.name+' to Live cues.');
+}
+function cueFitsRig(clip,rig){
+ const joints=new Set(rig.parts.map(part=>part.id));
+ return joints.size===clip.joints.length&&clip.joints.every(id=>joints.has(id));
+}
+function performerName(index){return assets[cast[index].asset].r.name+' · '+(index+1)}
+function timelineCueLabel(cue){return cue.cue==='Imported'?importedCues[cue.importedCue].name:cue.cue==='Script'?'Movement script':cue.cue}
+function timelineCueState(actor){
+ const event=timeline.cues.findLast(cue=>cue.actor===actor&&cue.time<=timelineTime+1e-9);
+ return event?{cue:event.cue,importedCue:event.importedCue,since:event.time*1000}:{cue:'Still',since:0};
+}
+function updateTimelinePosition(){
+ const time=timelineTime.toFixed(2);
+ if($('timelineTime').valueAsNumber!==Number(time))$('timelineTime').value=time;
+ $('timelinePosition').value=time+' s';
+ for(const cursor of $('timelineTracks').querySelectorAll('.timeline-cursor'))cursor.style.left=(timelineTime/timeline.length*100)+'%';
+}
+function syncTransport(){
+ $('play').textContent=playing?'Pause':'Play';
+ $('timelinePlay').textContent=playing&&timelineActive?'Pause timeline':'Play timeline';
+}
+function rewindFinishedTimeline(){
+ if(timelineActive&&timelineTime>=timeline.length){timelineTime=0;updateTimelinePosition()}
+}
+function leaveTimeline(){timelineActive=false;syncTransport()}
+function seekTimeline(time){
+ if(recording||replaying)stopTake();
+ playing=false;timelineActive=true;timelineTime=time;
+ updateTimelinePosition();syncTransport();paint();
+}
+function renderTimelineCueOptions(preferred=$('timelineCue').value){
+ const picker=$('timelineCue'),index=$('timelineActor').value;
+ const actor=index===''?null:cast[Number(index)];
+ picker.replaceChildren();
+ if(actor){
+  for(const cue of liveCueNames)picker.add(new Option(cue,cue));
+  importedCues.forEach((clip,i)=>{
+   if(cueFitsRig(clip,assets[actor.asset].r))picker.add(new Option(clip.name,'imported:'+i));
+  });
+  if(actor.motion)picker.add(new Option('Movement script','Script'));
+  if(Array.from(picker.options).some(option=>option.value===preferred))picker.value=preferred;
+ }
+ picker.disabled=$('timelineAdd').disabled=!actor;
+}
+function renderTimeline(){
+ const picker=$('timelineActor');
+ const actor=editingTimelineCue?.actor??(picker.value===''?selected:Number(picker.value));
+ picker.replaceChildren();
+ cast.forEach((_,index)=>picker.add(new Option(performerName(index),index)));
+ if(cast.length)picker.value=Math.min(actor,cast.length-1);
+ renderTimelineCueOptions();
+ $('timelineLength').value=timeline.length;
+ $('timelineTime').max=timeline.length;
+ $('timelineAt').max=timeline.length;
+ $('timelinePlay').disabled=!timeline.cues.length;
+ $('timelineAdd').textContent=editingTimelineCue?'Update cue':'Add cue';
+ $('timelineRemove').hidden=$('timelineCancel').hidden=!editingTimelineCue;
+ const ruler=$('timelineRuler'),tracks=$('timelineTracks'),list=$('timelineCues');
+ ruler.replaceChildren();
+ if(cast.length)for(const fraction of [0,.25,.5,.75,1]){
+  const label=document.createElement('span');
+  label.textContent=Number((timeline.length*fraction).toFixed(2))+' s';
+  ruler.append(label);
+ }
+ tracks.replaceChildren(...cast.map((_,index)=>{
+  const row=document.createElement('div'),label=document.createElement('span'),rail=document.createElement('div');
+  row.className='timeline-track';label.className='timeline-track-label';rail.className='timeline-rail';
+  label.textContent=label.title=performerName(index);
+  for(const cue of timeline.cues.filter(event=>event.actor===index)){
+   const marker=document.createElement('span');
+   marker.className='timeline-mark';marker.style.left='clamp(8px, '+(cue.time/timeline.length*100)+'%, 100% - 8px)';
+   rail.append(marker);
+  }
+  const cursor=document.createElement('span');cursor.className='timeline-cursor';rail.append(cursor);
+  row.append(label,rail);
+  return row;
+ }));
+ list.replaceChildren(...timeline.cues.map(cue=>{
+  const item=document.createElement('li'),button=document.createElement('button');
+  button.type='button';button.textContent=cue.time.toFixed(2)+' s · '+performerName(cue.actor)+' · '+timelineCueLabel(cue);
+  button.setAttribute('aria-pressed',String(editingTimelineCue===cue));
+  button.onclick=()=>{
+   editingTimelineCue=cue;
+   seekTimeline(cue.time);
+   $('timelineAt').value=cue.time;
+   renderTimeline();
+   renderTimelineCueOptions(cue.cue==='Imported'?'imported:'+cue.importedCue:cue.cue);
+   $('timelineAt').focus();
+  };
+  item.append(button);return item;
+ }));
+ updateTimelinePosition();syncTransport();
+}
+const timelineStatus=text=>$('timelineStatus').textContent=text;
+function clearTimelineEdit(){editingTimelineCue=null;renderTimeline()}
+$('timelineTime').oninput=()=>{
+ const next=$('timelineTime').valueAsNumber;
+ seekTimeline(next);
+ if(!editingTimelineCue)$('timelineAt').value=next;
+};
+$('timelinePlay').onclick=()=>{
+ if(!timeline.cues.length)return;
+ if(replaying)stopTake();
+ playing=!(timelineActive&&playing);
+ timelineActive=true;
+ if(playing)rewindFinishedTimeline();
+ syncTransport();
+};
+$('timelineLength').onchange=()=>{
+ const length=$('timelineLength').valueAsNumber;
+ if(!Number.isFinite(length)||length<1||length>timelineMax||length<(timeline.cues.at(-1)?.time??0)){
+  $('timelineLength').value=timeline.length;
+  timelineStatus('Choose a length from 1 to 3600 seconds that includes every cue.');
+  return;
+ }
+ timeline.length=length;
+ timelineTime=Math.min(timelineTime,length);
+ if(!editingTimelineCue&&$('timelineAt').valueAsNumber>length)$('timelineAt').value=length;
+ renderTimeline();timelineStatus('');
+};
+$('timelineActor').onchange=()=>renderTimelineCueOptions();
+$('timelineForm').onsubmit=event=>{
+ event.preventDefault();
+ const time=$('timelineAt').valueAsNumber,actor=Number($('timelineActor').value),value=$('timelineCue').value;
+ if(!Number.isFinite(time)||time<0||time>timeline.length||!cast[actor]||!value)return;
+ const cue={time,actor,cue:value};
+ if(value.startsWith('imported:')){cue.cue='Imported';cue.importedCue=Number(value.slice(9))}
+ timeline.cues=timeline.cues.filter(item=>item!==editingTimelineCue&&(item.actor!==actor||item.time!==time));
+ timeline.cues.push(cue);
+ timeline.cues.sort((a,b)=>a.time-b.time||a.actor-b.actor);
+ const verb=editingTimelineCue?'Updated':'Added';
+ clearTimelineEdit();timelineStatus(verb+' '+timelineCueLabel(cue)+' at '+time.toFixed(2)+' s.');
+};
+$('timelineRemove').onclick=()=>{
+ timeline.cues=timeline.cues.filter(cue=>cue!==editingTimelineCue);
+ clearTimelineEdit();timelineStatus('Cue removed.');
+};
+$('timelineCancel').onclick=()=>{clearTimelineEdit();timelineStatus('')};
+function readTimeline(value,scene,clips){
+ if(value===undefined)return {length:12,cues:[]};
+ if(!value||!Number.isFinite(value.length)||value.length<1||value.length>timelineMax||!Array.isArray(value.cues))throw Error('Invalid performance timeline.');
+ const seen=new Set();
+ for(const event of value.cues){
+  if(!Number.isInteger(event?.actor)||!scene.cast[event.actor]||!Number.isFinite(event.time)||event.time<0||event.time>value.length)throw Error('Invalid timing or performer in the performance timeline.');
+  const actor=scene.cast[event.actor],key=event.actor+':'+event.time;
+  const valid=liveCueNames.includes(event.cue)||(event.cue==='Script'&&actor.motion?.length)||
+   (event.cue==='Imported'&&Number.isInteger(event.importedCue)&&clips[event.importedCue]&&cueFitsRig(clips[event.importedCue],scene.assets[actor.asset]));
+  if(!valid||seen.has(key))throw Error('Invalid or duplicate cue in the performance timeline.');
+  seen.add(key);
+ }
+ return {length:value.length,cues:value.cues.slice().sort((a,b)=>a.time-b.time||a.actor-b.actor)};
 }
 $('cueFile').onchange=async event=>{
  const input=event.currentTarget,file=input.files[0],sceneCues=importedCues;
@@ -179,7 +356,16 @@ $('cueFile').onchange=async event=>{
   if(sceneCues===importedCues)cueStatus('Could not import animation. '+error.message);
  }
 };
-$('actor').onchange=()=>{selected=+$('actor').value;refresh()};$('add').onclick=()=>{invalidate();add(assets.length>1?(cast[selected]?.asset===0?1:0):0)};$('remove').onclick=()=>{invalidate();cast.splice(selected,1);selected=Math.max(0,cast.length-1);refresh()};$('scale').oninput=()=>{if(cast[selected])cast[selected].size=+$('scale').value};
+$('actor').onchange=()=>{selected=+$('actor').value;refresh()};$('add').onclick=()=>{invalidate();add(assets.length>1?(cast[selected]?.asset===0?1:0):0)};
+$('remove').onclick=()=>{
+ if(!cast[selected])return;
+ invalidate();
+ cast.splice(selected,1);
+ timeline.cues=timeline.cues.filter(cue=>cue.actor!==selected).map(cue=>cue.actor>selected?{...cue,actor:cue.actor-1}:cue);
+ editingTimelineCue=null;
+ selected=Math.max(0,cast.length-1);refresh();
+};
+$('scale').oninput=()=>{if(cast[selected])cast[selected].size=+$('scale').value};
 function point(e){
  const rect=canvas.getBoundingClientRect();
  return [(e.clientX-rect.left)*canvas.width/rect.width,(e.clientY-rect.top)*canvas.height/rect.height];
@@ -206,7 +392,7 @@ canvas.onpointermove=e=>{
 };
 canvas.onpointerup=canvas.onpointercancel=()=>drag=null;
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),20000)}
-$('film').onclick=()=>{if(!window.MediaRecorder||!canvas.captureStream){note('Video export is unavailable in this browser. Save scene to keep your take.');return}if(video?.state==='recording'){video.stop();return}let stream=canvas.captureStream(30),chunks=[];video=new MediaRecorder(stream);video.ondataavailable=e=>chunks.push(e.data);video.onstop=()=>{download(new Blob(chunks,{type:video.mimeType}),video.mimeType.includes('mp4')?'Performance.mp4':'Performance.webm');stream.getTracks().forEach(t=>t.stop());$('film').textContent='Export video'};video.start();$('film').textContent='Finish video';if(take.length)replay();else {playing=true;note('Recording the live stage. Choose Finish video to download.')}};
+$('film').onclick=()=>{if(!window.MediaRecorder||!canvas.captureStream){note('Video export is unavailable in this browser. Save scene to keep your take.');return}if(video?.state==='recording'){video.stop();return}let stream=canvas.captureStream(30),chunks=[];video=new MediaRecorder(stream);video.ondataavailable=e=>chunks.push(e.data);video.onstop=()=>{download(new Blob(chunks,{type:video.mimeType}),video.mimeType.includes('mp4')?'Performance.mp4':'Performance.webm');stream.getTracks().forEach(t=>t.stop());$('film').textContent='Export video'};video.start();$('film').textContent='Finish video';if(take.length)replay();else {playing=true;rewindFinishedTimeline();syncTransport();note('Recording the stage. Choose Finish video to download.')}};
 function fields(){return {brief:$('brief').value,feedback:$('feedback').value,style:$('style').value,anatomy:$('anatomy').value}}
 function switchTab(v){drafts[tab]=fields();tab=v;let c=v==='character',d=drafts[v];$('cast').hidden=!c;$('sets').hidden=c;$('bodyType').hidden=!c;$('charTab').classList.toggle('active',c);$('bgTab').classList.toggle('active',!c);$('brief').value=d.brief||'';$('feedback').value=d.feedback||'';$('style').value=d.style||'Storybook gouache';$('anatomy').value=d.anatomy||'Upright human or animal';$('brief').placeholder=c?'A cinnamon bear in a velvet waistcoat':'A moonlit ballroom with a clear dance floor';$('designTitle').textContent=c?'Character workshop':'Background workshop';$('generate').textContent=c?'Create & rig character':'Create background';msg('')}
 $('charTab').onclick=()=>switchTab('character');$('bgTab').onclick=()=>switchTab('background');
@@ -285,7 +471,7 @@ $('rigFile').onchange=async e=>{
 };
 $('save').onclick=()=>{
  drafts[tab]=fields();
- const scene={version:1,assets:assets.map(asset=>asset.r),cast,background:bg?.src,bgBrief:bg?.brief,take,clock,drafts,importedCues};
+ const scene={version:1,assets:assets.map(asset=>asset.r),cast,background:bg?.src,bgBrief:bg?.brief,take,clock,drafts,importedCues,timeline};
  download(new Blob([JSON.stringify(scene)],{type:'application/json'}),'Cutout-Scene.json');
 };
 $('open').onchange=async event=>{
@@ -302,12 +488,16 @@ $('open').onchange=async event=>{
    scene.assets[actor?.asset]&&(actor.cue!=='Imported'||(Number.isInteger(actor.importedCue)&&clips[actor.importedCue])));
   const recorded=scene.take??[];
   if(!validCast(scene.cast)||!Array.isArray(recorded)||recorded.some(frame=>!validCast(frame?.cast)))throw Error('Invalid scene cast or take.');
+  const nextTimeline=readTimeline(scene.timeline,scene,clips);
   const loaded=await Promise.all(scene.assets.map(loadRig));
   const src=scene.background==='/forest.jpg'?forestUrl:scene.background;
   const backdrop=src?{src,img:await image(src),brief:scene.bgBrief}:null;
   stopTake();
   assets=loaded;bg=backdrop;cast=scene.cast;take=recorded;clock=scene.clock||0;selected=0;
   importedCues=clips;
+  Object.assign(timeline,nextTimeline);
+  timelineActive=false;timelineTime=0;editingTimelineCue=null;
+  $('timelineActor').value='';$('timelineAt').value=0;timelineStatus('');
   renderImportedCues();cueStatus('');refresh();
   if(scene.drafts){
    switchTab(tab);
@@ -377,7 +567,7 @@ function syncScript(){
  const a=cast[selected];$('scriptLabel').textContent=a?'Direct '+assets[a.asset].r.name:'Add a performer to script its movements';
  $('movement').value=a?.direction||'';$('scriptReplay').disabled=!a?.motion;$('scriptStatus').textContent=a?.motion?a.motion.length+' poses · '+a.motion.at(-1).t+' seconds':'';
 }
-function playScript(a){if(replaying)stopTake();a.cue='Script';a.since=clock;playing=true;$('play').textContent='Pause'}
+function playScript(a){if(replaying)stopTake();a.cue='Script';a.since=clock;playing=true;leaveTimeline();renderTimelineCueOptions()}
 $('movement').oninput=()=>{if(cast[selected])cast[selected].direction=$('movement').value};
 $('scriptReplay').onclick=()=>{const a=cast[selected];if(a?.motion){playScript(a);logLocal('Replay movement script')}};
 $('scriptCreate').onclick=async()=>{
@@ -589,7 +779,7 @@ function applyStageAnimation(actor,asset,{fps,frames,keyframes,pivots,addToLiveC
   invalidate();
   if(clip)addImportedCue(clip);
   playing=true;
-  $('play').textContent='Pause';
+  leaveTimeline();
   rigDialog.close();
   note('Playing the edited animation onstage for '+rig.name+'.');
 }
@@ -647,6 +837,7 @@ $('loadCharacter').onclick=async()=>{
   add(assets.length-1);
   Object.assign(cast[selected],{libraryId:entry.id,direction:entry.direction,motion:entry.motion});
   syncScript();
+  renderTimelineCueOptions();
   characterStatus('Added '+entry.rig.name+' to the stage.');
  }catch(error){characterStatus(error.message)}
 };
