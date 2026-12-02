@@ -97,6 +97,23 @@ function stopTake(){recording=false;replaying=false;$('record').textContent='Rec
 function replay(){if(!take.length)return;replaying=true;playing=false;replayTime=0;$('mode').textContent='Playing take';$('play').textContent='Play'}
 $('record').onclick=()=>{if(recording){stopTake();note('Take ready for replay.');return}take=[];recording=true;replaying=false;playing=true;start=performance.now();$('play').textContent='Pause';$('record').textContent='Finish take';$('mode').textContent='Recording'};
 $('replay').onclick=replay;$('play').onclick=()=>{if(replaying)stopTake();playing=!playing;$('play').textContent=playing?'Pause':'Play'};
+$('stop').onclick=()=>{
+ const opening=take[0];
+ playing=false;
+ replayTime=0;
+ if(video?.state==='recording')video.stop();
+ if(opening){
+  clock=opening.clock;
+  cast=structuredClone(opening.cast);
+ }else{
+  clock=0;
+  for(const actor of cast)actor.since=0;
+ }
+ selected=Math.min(selected,Math.max(0,cast.length-1));
+ stopTake();
+ $('play').textContent='Play';
+ paint();
+};
 const cueStatus=text=>$('cueStatus').textContent=text;
 function addCueButton(container,label,activate){
  const button=document.createElement('button');
