@@ -206,7 +206,9 @@ function updateTimelinePosition(){
 }
 function syncTransport(){
  $('play').textContent=playing?'Pause':'Play';
- $('timelinePlay').textContent=playing&&timelineActive?'Pause timeline':'Play timeline';
+ const timelinePlaying=playing&&timelineActive;
+ $('timelinePlay').textContent=timelinePlaying?'Pause timeline':'Play timeline';
+ $('timelinePlay').disabled=!timelinePlaying&&!timeline.cues.length;
 }
 function rewindFinishedTimeline(){
  if(timelineActive&&timelineTime>=timeline.length){timelineTime=0;updateTimelinePosition()}
@@ -241,9 +243,8 @@ function renderTimeline(){
  $('timelineLength').value=timeline.length;
  $('timelineTime').max=timeline.length;
  $('timelineAt').max=timeline.length;
- $('timelinePlay').disabled=!timeline.cues.length;
  $('timelineAdd').textContent=editingTimelineCue?'Update cue':'Add cue';
- $('timelineRemove').hidden=$('timelineCancel').hidden=!editingTimelineCue;
+ $('timelineCancel').hidden=!editingTimelineCue;
  const ruler=$('timelineRuler'),tracks=$('timelineTracks'),list=$('timelineCues');
  ruler.replaceChildren();
  if(cast.length)for(const fraction of [0,.25,.5,.75,1]){
@@ -265,8 +266,9 @@ function renderTimeline(){
   return row;
  }));
  list.replaceChildren(...timeline.cues.map(cue=>{
-  const item=document.createElement('li'),button=document.createElement('button');
-  button.type='button';button.textContent=cue.time.toFixed(2)+' s · '+performerName(cue.actor)+' · '+timelineCueLabel(cue);
+  const item=document.createElement('li'),button=document.createElement('button'),remove=document.createElement('button');
+  const label=cue.time.toFixed(2)+' s · '+performerName(cue.actor)+' · '+timelineCueLabel(cue);
+  button.type='button';button.textContent=label;
   button.setAttribute('aria-pressed',String(editingTimelineCue===cue));
   button.onclick=()=>{
    editingTimelineCue=cue;
@@ -276,19 +278,32 @@ function renderTimeline(){
    renderTimelineCueOptions(cue.cue==='Imported'?'imported:'+cue.importedCue:cue.cue);
    $('timelineAt').focus();
   };
-  item.append(button);return item;
+  remove.type='button';remove.className='timeline-delete';remove.textContent='Delete';
+  remove.setAttribute('aria-label','Delete cue at '+label);
+  remove.onclick=()=>deleteTimelineCue(cue);
+  item.append(button,remove);return item;
  }));
  updateTimelinePosition();syncTransport();
 }
 const timelineStatus=text=>$('timelineStatus').textContent=text;
 function clearTimelineEdit(){editingTimelineCue=null;renderTimeline()}
+function deleteTimelineCue(cue){
+ const index=timeline.cues.indexOf(cue);
+ if(index===-1)return;
+ timeline.cues.splice(index,1);
+ if(editingTimelineCue===cue)editingTimelineCue=null;
+ renderTimeline();
+ timelineStatus('Deleted '+timelineCueLabel(cue)+' at '+cue.time.toFixed(2)+' s.');
+ const buttons=$('timelineCues').querySelectorAll('.timeline-delete');
+ (buttons[Math.min(index,buttons.length-1)]??$('timelineAdd')).focus();
+}
 $('timelineTime').oninput=()=>{
  const next=$('timelineTime').valueAsNumber;
  seekTimeline(next);
  if(!editingTimelineCue)$('timelineAt').value=next;
 };
 $('timelinePlay').onclick=()=>{
- if(!timeline.cues.length)return;
+ if(!timeline.cues.length&&!(timelineActive&&playing))return;
  if(replaying)stopTake();
  playing=!(timelineActive&&playing);
  timelineActive=true;
@@ -319,10 +334,6 @@ $('timelineForm').onsubmit=event=>{
  timeline.cues.sort((a,b)=>a.time-b.time||a.actor-b.actor);
  const verb=editingTimelineCue?'Updated':'Added';
  clearTimelineEdit();timelineStatus(verb+' '+timelineCueLabel(cue)+' at '+time.toFixed(2)+' s.');
-};
-$('timelineRemove').onclick=()=>{
- timeline.cues=timeline.cues.filter(cue=>cue!==editingTimelineCue);
- clearTimelineEdit();timelineStatus('Cue removed.');
 };
 $('timelineCancel').onclick=()=>{clearTimelineEdit();timelineStatus('')};
 function readTimeline(value,scene,clips){
