@@ -157,6 +157,11 @@ function renderImportedCues(){
   cueStatus('Playing '+clip.name+'.');logLocal(clip.name);
  }));
 }
+function addImportedCue(clip){
+ importedCues.push(clip);
+ renderImportedCues();
+ cueStatus('Added '+clip.name+' to Live cues.');
+}
 $('cueFile').onchange=async event=>{
  const input=event.currentTarget,file=input.files[0],sceneCues=importedCues;
  if(!file)return;
@@ -169,9 +174,7 @@ $('cueFile').onchange=async event=>{
   const name=file.name.replace(/(?:\.(?:motion|rig))?\.json$/i,'').trim()||'Imported animation';
   const clip=validateCue({name,fps:animation.fps,joints,frames:animation.frames});
   if(sceneCues!==importedCues)return;
-  importedCues.push(clip);
-  renderImportedCues();
-  cueStatus('Added '+clip.name+' to Live cues.');
+  addImportedCue(clip);
  }catch(error){
   if(sceneCues===importedCues)cueStatus('Could not import animation. '+error.message);
  }
@@ -532,36 +535,56 @@ function makeJumpMotion(instruction){
  return poses
 }
 
-let editingActor=null;
+let rigEdit=null;
 const rigDialog=$('rigDialog'),rigFrame=$('rigFrame');
 $('editCast').onclick=()=>{
- editingActor=cast[selected];
- if(!editingActor)return;
+ if(replaying)stopTake();
+ const actor=cast[selected];
+ if(!actor)return;
+ rigEdit={actor,asset:assets[actor.asset]};
  const url=new URL($('editCast').dataset.editor,location.href);
  url.searchParams.set('stage','1');
- url.searchParams.set('v','keyframe-editor-1');
+ url.searchParams.set('v','apply-stage-2');
  rigDialog.showModal();
  rigFrame.src=url.href;
 };
 rigFrame.onload=()=>{
- if(editingActor&&rigDialog.open)rigFrame.contentWindow.postMessage({type:'cutout:edit-rig',rig:assets[editingActor.asset].r},location.origin)
+ if(rigEdit&&rigDialog.open)rigFrame.contentWindow.postMessage({type:'cutout:edit-rig',rig:rigEdit.asset.r},location.origin)
 };
 $('closeRig').onclick=()=>rigDialog.close();
-rigDialog.addEventListener('close',()=>{editingActor=null;rigFrame.removeAttribute('src')});
-window.addEventListener('message',async event=>{
- if(event.origin!==location.origin||event.source!==rigFrame.contentWindow||event.data?.type!=='cutout:apply-rig'||!editingActor)return;
- const actor=editingActor;
+rigDialog.addEventListener('close',()=>{rigEdit=null;rigFrame.removeAttribute('src')});
+window.addEventListener('message',event=>{
+ if(event.origin!==location.origin||event.source!==rigFrame.contentWindow||event.data?.type!=='cutout:apply-rig'||!rigEdit||!rigDialog.open)return;
+ const {actor,asset}=rigEdit;
  try{
-  const loaded=await loadRig(event.data.rig);
-  if(actor!==editingActor||!cast.includes(actor))return;
-  assets.push(loaded);
+  if(!cast.includes(actor)||assets[actor.asset]!==asset)throw Error('The selected performer changed. Close and reopen the editor.');
+  const {fps,frames,keyframes,pivots,addToLiveCues}=event.data;
+  if(!Number.isFinite(fps)||fps<=0||!Array.isArray(frames)||!frames.length||
+    !Array.isArray(pivots)||pivots.length!==asset.r.parts.length||
+    pivots.some(pivot=>!Array.isArray(pivot)||pivot.length!==2||!pivot.every(Number.isFinite))){
+   throw Error('The animation could not be applied. Close and reopen the editor, then try again.');
+  }
+  // The editor changes poses and pivots. The original artwork is already decoded onstage.
+  const parts=asset.r.parts.map((part,index)=>({...part,pivot:pivots[index]}));
+  const rig={...asset.r,parts,fps,frames,keyframes};
+  let clip;
+  if(addToLiveCues===true){
+   const baseName=rig.name.trim()+' movement',names=new Set(importedCues.map(cue=>cue.name));
+   let name=baseName;
+   for(let suffix=2;names.has(name);suffix++)name=baseName+' '+suffix;
+   clip=validateCue({name,fps:rig.fps,frames:rig.frames,joints:rig.parts.map(part=>part.id)});
+  }
+  assets.push({r:rig,map:new Map(parts.map(part=>[part.id,part])),imgs:asset.imgs});
   actor.asset=assets.length-1;
   actor.cue='Dance';
   actor.since=clock;
   invalidate();
+  if(clip)addImportedCue(clip);
   rigDialog.close();
-  note('Edited rig applied to '+loaded.r.name+'.')
- }catch(error){note(error.message)}
+  note('Edited rig applied to '+rig.name+'.');
+ }catch(error){
+  rigFrame.contentWindow.postMessage({type:'cutout:apply-rig-error',message:error.message},location.origin);
+ }
 });
 
 const characterStatus=text=>$('characterStatus').textContent=text;
