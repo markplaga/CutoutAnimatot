@@ -35,6 +35,20 @@ async function motion(request){
  return reply({keys})
  }catch(error){return Response.json({error:cleanText(error.message,secret),trace:scrub(trace)},{status:502,headers:{'Cache-Control':'no-store'}})}
 }
+// Puppet atlases and their revisions require image editing and transparent output.
+const supportsStudioImages=id=>typeof id==='string'&&/^gpt-image-2\.[56]-(sunburst|flare)(-\d{4}-\d{2}-\d{2})?$/.test(id);
+async function listImageModels(request){
+ const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
+ if(request.method!=='POST'||request.headers.get('Origin')!==PAGES_ORIGIN)return reply({error:'Submit from the studio.'},403);
+ const key=request.headers.get('X-Studio-Key');if(!key)return reply({error:'Enter your project key.'},401);
+ try{
+  const response=await fetch('https://api.openai.com/v1/models',{headers:{Authorization:'Bearer '+key}});
+  const data=await response.json();
+  if(!response.ok)return reply({error:cleanText(data.error?.message||'Model lookup failed.',key)},response.status);
+  if(!Array.isArray(data.data))return reply({error:'OpenAI returned an invalid model list.'},502);
+  return reply({models:[...new Set(data.data.map(model=>model.id).filter(supportsStudioImages))].sort()});
+ }catch{return reply({error:'Could not reach OpenAI to load image models.'},502)}
+}
 async function generate(request,env){
  const trace={stage:'Request validation'};
  const secret=request.headers.get('X-Studio-Key')||'';
@@ -44,9 +58,10 @@ async function generate(request,env){
  const json=(body,status=200)=>Response.json({...body,trace:scrub(trace)},{status,headers:{'Cache-Control':'no-store'}});
  if(request.method!=='POST'||request.headers.get('Origin')!==PAGES_ORIGIN)return json({error:'Open the studio and submit this request there.'},403);
  const key=request.headers.get('X-Studio-Key');if(!key)return json({error:'Enter your own project key under Image generation connection, then try again.'},401);
- let {kind,brief,style,guide,slots,revision}=await request.json();if(!['character','background'].includes(kind)||typeof brief!=='string'||brief.length>6000)return json({error:'Use a request under 6,000 characters.'},400);
+ let {kind,brief,style,guide,slots,revision,model='gpt-image-2.6-flare'}=await request.json();if(!['character','background'].includes(kind)||typeof brief!=='string'||brief.length>6000)return json({error:'Use a request under 6,000 characters.'},400);
  const actor=kind==='character',prompt=actor?'Create a production-ready transparent character puppet PARTS ATLAS matching the supplied registration template exactly. Replace the template artwork with this requested character: '+brief+'. Art style: '+style+'. Keep same grid, facing, slot occupancy, scale relative to each cell, orientations and segment proportions. Draw each entire isolated body piece within its individual cell with 12% transparent gutter. Round off hidden joints with matching texture. No letters, labels, background, cast shadows or assembled figure. Slots read left to right then top to bottom: '+slots.join(', ')+'. '+(revision?'Preserve matching identity and existing details except the requested changes.':'Use the reference only for registration and layout; replace its character design.'):'Create a wide scenic stage background: '+brief+'. Art direction: '+style+'. Leave clear ground across lower third for performers. No actors, labels, or text. '+(revision?'Revise the supplied backdrop, preserving unrelated details.':'');
- const args={model:'gpt-image-1.5',prompt,size:actor?'1024x1024':'1536x1024',background:actor?'transparent':'opaque',quality:'medium'};
+ if(!supportsStudioImages(model))return json({error:'Refresh the image-model list and choose a compatible model.'},400);
+ const args={model,prompt,size:actor?'1024x1024':'1536x1024',background:actor?'transparent':'opaque',quality:'medium'};
  trace.request={...args,referenceImage:guide?'Attached (bytes omitted)':'None'};
  let headers={Authorization:'Bearer '+key},body;if(guide){if(typeof guide!=='string'||guide.length>18000000)return json({error:'Reference image is too large.'},413);let m=guide.match(/^data:(image\/(?:png|webp|jpeg));base64,([\s\S]+)$/);if(!m)return json({error:'Unsupported reference image.'},400);body=new FormData();for(let [k,v] of Object.entries(args))body.append(k,v);let bytes=Uint8Array.from(atob(m[2]),c=>c.charCodeAt(0));body.append('image',new Blob([bytes],{type:m[1]}),'reference.'+m[1].split('/')[1])}else{body=JSON.stringify(args);headers['Content-Type']='application/json'}
  trace.stage='OpenAI request';
@@ -63,10 +78,10 @@ async function generate(request,env){
 const PAGES_ORIGIN='https://markplaga.github.io';
 export default {async fetch(request){
  const path=new URL(request.url).pathname;
- if(!['/api/image','/api/motion'].includes(path))return new Response('Cutout Studio API',{status:path==='/'?200:404});
+ if(!['/api/image','/api/motion','/api/models'].includes(path))return new Response('Cutout Studio API',{status:path==='/'?200:404});
  if(request.headers.get('Origin')!==PAGES_ORIGIN)return new Response('Origin denied',{status:403});
  const headers={'Access-Control-Allow-Origin':PAGES_ORIGIN,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, X-Studio-Key','Vary':'Origin','Cache-Control':'no-store'};
  if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
- try{const result=await (path==='/api/image'?generate(request):motion(request));return new Response(result.body,{status:result.status,headers:{...headers,'Content-Type':'application/json'}})}
+ try{const result=await (path==='/api/models'?listImageModels(request):path==='/api/image'?generate(request):motion(request));return new Response(result.body,{status:result.status,headers:{...headers,'Content-Type':'application/json'}})}
  catch{return Response.json({error:'The generation request could not be completed.'},{status:502,headers})}
 }}

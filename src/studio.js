@@ -74,15 +74,17 @@ function split(sheet,base){let cols=Math.ceil(Math.sqrt(base.r.parts.length)),cw
  let target=surface(base.imgs[i].width,base.imgs[i].height);target.getContext('2d').drawImage(c,l,t,r-l+1,b-t+1,0,0,target.width,target.height);return {...p,image:target.toDataURL()}})}
 let templates=[];
 async function generate(revision){
- if(busy)return;const entry=startLog((revision?'Revise ':'Create ')+tab,{request:$('brief').value,feedback:$('feedback').value,style:$('style').value});if(!$('key').value.trim()){$('connection').open=true;$('key').focus();endLog(entry,'Missing API key',true);msg('Enter your own project key to generate artwork.');return}let kind=tab,d=fields(),actor=cast[selected],target=actor?.asset,oldBg=bg,old=kind==='character'?assets[target]?.r?.brief:bg?.brief;
+ if(busy)return;const entry=startLog((revision?'Revise ':'Create ')+tab,{request:$('brief').value,feedback:$('feedback').value,style:$('style').value,model:$('imageModel').value});if(!$('key').value.trim()){$('connection').open=true;$('key').focus();endLog(entry,'Missing API key',true);msg('Enter your own project key to generate artwork.');return}let kind=tab,d=fields(),actor=cast[selected],target=actor?.asset,oldBg=bg,old=kind==='character'?assets[target]?.r?.brief:bg?.brief;
  if(!d.brief.trim()&&!revision||revision&&!d.feedback.trim()){endLog(entry,'Missing request or feedback',true);msg(revision?'Enter revision feedback.':'Describe what to create.');return}
  if(revision&&((kind==='character'&&!actor)||(kind==='background'&&!bg))){endLog(entry,'No asset selected',true);msg('Select an existing asset to revise.');return}
+ const key=$('key').value.trim(),model=$('imageModel').value;
+ if(!model||$('imageModel').disabled){endLog(entry,'No image model selected',true);msg('Refresh models and choose an image model.');return}
  busy=true;$('generate').disabled=$('revise').disabled=true;msg('Creating artwork…');try{
- let base;if(kind==='character')base=revision?assets[target]:d.anatomy.startsWith('Four')?templates[2]:/human|woman|man\b|girl|boy|person|dancer|conductor/i.test(d.brief)?templates[1]:templates[0];
+ let base;if(kind==='character')base=revision?assets[target]:d.anatomy.startsWith('Four')?templates[2]:/ballerina|human|woman|man\b|girl|boy|person|dancer|conductor/i.test(d.brief)?templates[1]:templates[0];
  let art=kind==='character'?atlas(base):revision?oldBg.src:null;
  if(art&&!art.startsWith('data:')){let im=await image(art),c=surface(im.width,im.height);c.getContext('2d').drawImage(im,0,0);art=c.toDataURL()}
  const brief=[revision?old:'',d.brief,revision?d.feedback:''].filter(Boolean).join('. ');
- let res=await fetch(apiBase+'/api/image',{method:'POST',headers:{'Content-Type':'application/json',...($('key').value.trim()?{'X-Studio-Key':$('key').value.trim()}:{})},body:JSON.stringify({kind,brief,style:d.style,guide:art,slots:base?.r.parts.map(p=>p.id),revision})});
+ let res=await fetch(apiBase+'/api/image',{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Key':key},body:JSON.stringify({kind,brief,style:d.style,guide:art,slots:base?.r.parts.map(p=>p.id),revision,model})});
  entry.httpStatus=res.status;let result=await res.json();entry.exchange=result.trace;if(!res.ok){if(res.status===401){$('connection').open=true;$('key').focus()}throw Error(result.error||'Generation failed')}
  entry.stage=kind==='character'?'Image decoding and rig assembly':'Backdrop decoding';let im=await image(result.image);if(kind==='background'){invalidate();bg={src:result.image,img:im,brief}}else{let r={...base.r,name:(d.brief||old||'Performer').slice(0,56),brief,parts:split(im,base)};let a=await loadRig(r);invalidate();assets.push(a);if(revision&&cast.includes(actor)){actor.asset=assets.length-1;refresh()}else add(assets.length-1)}
  endLog(entry,'Completed');msg(kind==='character'?'Character rigged and selected. Describe its performance in Movement script.':'Backdrop placed on stage.')
@@ -90,7 +92,7 @@ async function generate(revision){
 $('generate').onclick=()=>generate(false);$('revise').onclick=()=>generate(true);
 (async()=>{const rigs=await initialRigs();templates=await Promise.all([...rigs,quad()].map(loadRig));assets=templates.slice(0,2);bg={src:forestUrl,img:await image(forestUrl),brief:'Painted alpine forest clearing'};add(0);requestAnimationFrame(tick)})().catch(e=>note(e.message));
 
-$('clearKey').onclick=()=>{$('key').value='';msg('Key cleared from this tab.')};
+$('clearKey').onclick=()=>{$('key').value='';resetImageModels();msg('Key cleared from this tab.')};
 
 function sampleMotion(keys,time){
  const index=keys.findIndex(k=>k.t>=time);
@@ -171,3 +173,35 @@ $('exportLog').onclick=()=>download(new Blob([JSON.stringify(safeLog(requestHist
 $('clearLog').onclick=()=>{requestHistory.length=0;saveLog();renderLog()};
 
 renderLog();
+
+let lookupVersion=0;
+function resetImageModels(){
+ lookupVersion++;
+ $('imageModel').replaceChildren(new Option('Load models with your API key',''));
+ $('imageModel').disabled=true;
+ $('loadModels').disabled=false;
+ $('modelStatus').textContent='Lists models compatible with transparent puppet artwork and image editing.';
+}
+async function refreshImageModels(){
+ const key=$('key').value.trim(),picker=$('imageModel'),status=$('modelStatus'),previous=picker.value;
+ if(!key){$('connection').open=true;$('key').focus();status.textContent='Enter your OpenAI project key first.';return}
+ const version=++lookupVersion;
+ picker.disabled=true;$('loadModels').disabled=true;status.textContent='Checking available models…';
+ try{
+  const response=await fetch(apiBase+'/api/models',{method:'POST',headers:{'X-Studio-Key':key},cache:'no-store'});
+  const data=await response.json();
+  if(version!==lookupVersion)return;
+  if(!response.ok)throw Error(data.error||'Model lookup failed.');
+  if(!data.models.length)throw Error('OpenAI listed no compatible image models for this key.');
+  picker.replaceChildren(...data.models.map(model=>new Option(model,model)));
+  picker.value=data.models.includes(previous)?previous:data.models.find(model=>model==='gpt-image-2.6-flare')||data.models[0];
+  picker.disabled=false;status.textContent='Choose the model to use for character and background artwork.';
+ }catch(error){
+  if(version!==lookupVersion)return;
+  picker.replaceChildren(new Option('No models loaded',''));
+  status.textContent=error.message;
+ }finally{if(version===lookupVersion)$('loadModels').disabled=false}
+}
+$('loadModels').onclick=refreshImageModels;
+$('key').addEventListener('input',resetImageModels);
+$('key').addEventListener('change',()=>{if($('key').value.trim())refreshImageModels()});
