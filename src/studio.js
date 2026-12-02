@@ -135,8 +135,8 @@ function validateCue(clip){
  const isObject=value=>value&&typeof value==='object'&&!Array.isArray(value);
  for(const frame of clip.frames){
   if(!isObject(frame))throw Error('Invalid animation frame.');
-  if(frame.angles!==undefined&&(!isObject(frame.angles)||Object.entries(frame.angles).some(([id,angle])=>!ids.has(id)||!Number.isFinite(angle))))throw Error('Invalid animation joint angle.');
-  if(frame.offsets!==undefined&&(!isObject(frame.offsets)||Object.entries(frame.offsets).some(([id,pair])=>!ids.has(id)||!Array.isArray(pair)||pair.length!==2||!pair.every(Number.isFinite))))throw Error('Invalid animation joint offset.');
+  if(frame.angles!=null&&(!isObject(frame.angles)||Object.entries(frame.angles).some(([id,angle])=>!ids.has(id)||!Number.isFinite(angle))))throw Error('Invalid animation joint angle.');
+  if(frame.offsets!=null&&(!isObject(frame.offsets)||Object.entries(frame.offsets).some(([id,pair])=>!ids.has(id)||!Array.isArray(pair)||pair.length!==2||!pair.every(Number.isFinite))))throw Error('Invalid animation joint offset.');
  }
  return clip;
 }
@@ -544,21 +544,29 @@ $('editCast').onclick=()=>{
  rigEdit={actor,asset:assets[actor.asset]};
  const url=new URL($('editCast').dataset.editor,location.href);
  url.searchParams.set('stage','1');
- url.searchParams.set('v','apply-stage-2');
+ url.searchParams.set('v','apply-stage-3');
  rigDialog.showModal();
  rigFrame.src=url.href;
 };
-rigFrame.onload=()=>{
- if(rigEdit&&rigDialog.open)rigFrame.contentWindow.postMessage({type:'cutout:edit-rig',rig:rigEdit.asset.r},location.origin)
-};
 $('closeRig').onclick=()=>rigDialog.close();
-rigDialog.addEventListener('close',()=>{rigEdit=null;rigFrame.removeAttribute('src')});
-window.addEventListener('message',event=>{
- if(event.origin!==location.origin||event.source!==rigFrame.contentWindow||event.data?.type!=='cutout:apply-rig'||!rigEdit||!rigDialog.open)return;
- const {actor,asset}=rigEdit;
- try{
-  if(!cast.includes(actor)||assets[actor.asset]!==asset)throw Error('The selected performer changed. Close and reopen the editor.');
-  const {fps,frames,keyframes,pivots,addToLiveCues}=event.data;
+rigDialog.addEventListener('close',()=>{
+ if(rigDialog.open)return;
+ rigEdit=null;
+ rigFrame.removeAttribute('src');
+});
+window.connectCutoutStageEditor=editorWindow=>{
+ if(!rigEdit||!rigDialog.open||editorWindow!==rigFrame.contentWindow)throw Error('Close and reopen the editor to reconnect it to the stage.');
+ const session=rigEdit,{actor,asset}=session;
+ return {
+  rig:structuredClone(asset.r),
+  images:asset.imgs,
+  apply:changes=>{
+   if(session!==rigEdit||!rigDialog.open||!cast.includes(actor)||assets[actor.asset]!==asset)throw Error('The selected performer changed. Close and reopen the editor.');
+   applyStageAnimation(actor,asset,structuredClone(changes));
+  }
+ };
+};
+function applyStageAnimation(actor,asset,{fps,frames,keyframes,pivots,addToLiveCues}){
   if(!Number.isFinite(fps)||fps<=0||!Array.isArray(frames)||!frames.length||
     !Array.isArray(pivots)||pivots.length!==asset.r.parts.length||
     pivots.some(pivot=>!Array.isArray(pivot)||pivot.length!==2||!pivot.every(Number.isFinite))){
@@ -580,12 +588,11 @@ window.addEventListener('message',event=>{
   actor.since=clock;
   invalidate();
   if(clip)addImportedCue(clip);
+  playing=true;
+  $('play').textContent='Pause';
   rigDialog.close();
-  note('Edited rig applied to '+rig.name+'.');
- }catch(error){
-  rigFrame.contentWindow.postMessage({type:'cutout:apply-rig-error',message:error.message},location.origin);
- }
-});
+  note('Playing the edited animation onstage for '+rig.name+'.');
+}
 
 const characterStatus=text=>$('characterStatus').textContent=text;
 function openCharacterDB(){
